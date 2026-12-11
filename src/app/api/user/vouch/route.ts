@@ -1,134 +1,92 @@
-import { NextResponse } from "next/server";
+// src/app/api/user/vouch/route.ts
+import { ObjectId } from "mongodb";
 import clientPromise from "@/lib/mongodb";
-import { Db, ObjectId, MongoClient } from "mongodb";
-import { getServerSession } from "next-auth";
-import { authOptions } from "../../auth/[...nextauth]/route";
+import {
+  conflictError,
+  domainError,
+  errorToResponse,
+  jsonWithRequestId,
+  notFoundError,
+  parseJsonBody,
+  resolveRequestId,
+} from "@/lib/api-error";
+import { buildPlatformGrantPostings, recordLedgerJournal, walletAccountForRole } from "@/lib/ledger";
+import { formatCents } from "@/lib/money";
+import { balanceSet, loadUser, requireUserId, runTransaction } from "@/lib/route-helpers";
+import { vouchUserSchema } from "@/lib/schemas";
 
-const VOUCH_REWARD = 50; // $50 reward for vouching
-
-// Define a type for our User document for better type safety
-interface User {
-  _id: ObjectId;
-  vouchCount?: number;
-  socialProofVerified?: boolean;
-  balance?: number;
-  // ... other user fields
-}
+const VOUCH_REWARD_CENTS = 5_000; // $50.00
+const VOUCHES_FOR_SOCIAL_PROOF = 2;
 
 export async function POST(request: Request) {
-  const session = await getServerSession(authOptions);
-  // The user clicking the vouch button is the "voucher"
-  if (!session?.user?.id) {
-    return new NextResponse("Unauthorized: You must be signed in to vouch.", { status: 401 });
-  }
-  const voucherId = new ObjectId(session.user.id);
-
-  let client: MongoClient | undefined;
+  const requestId = resolveRequestId(request);
 
   try {
-    const { userIdToVouch } = await request.json();
+    const voucherUserId = await requireUserId();
+    const { data } = await parseJsonBody(request, vouchUserSchema);
 
-    if (!userIdToVouch || !ObjectId.isValid(userIdToVouch)) {
-      return NextResponse.json({ error: "Invalid user ID provided." }, { status: 400 });
-    }
-
-    const voucheeId = new ObjectId(userIdToVouch);
-
+    const voucherId = new ObjectId(voucherUserId);
+    const voucheeId = new ObjectId(data.userIdToVouch);
     if (voucherId.equals(voucheeId)) {
-      return NextResponse.json({ error: "You cannot vouch for yourself." }, { status: 400 });
+      throw domainError("self_vouch_prohibited", "You cannot vouch for yourself.", "userIdToVouch");
     }
 
-    client = await clientPromise;
+    const client = await clientPromise;
     const db = client.db();
 
-    // --- 1. PREVENT DUPLICATE VOUCHING ---
-    // Check if this voucher has already vouched for this user
-    const existingVouch = await db.collection("vouches").findOne({
-      voucherId: voucherId,
-      voucheeId: voucheeId,
-    });
+    const voucheeStatus = await runTransaction(client, async (session) => {
+      const existingVouch = await db.collection("vouches").findOne({ voucherId, voucheeId }, { session });
+      if (existingVouch) {
+        throw conflictError("duplicate_vouch", "You have already vouched for this person.");
+      }
 
-    if (existingVouch) {
-      return NextResponse.json({ error: "You have already vouched for this person." }, { status: 409 }); // 409 Conflict
-    }
+      const vouchee = await db.collection("users").findOne({ _id: voucheeId }, { session });
+      if (!vouchee) {
+        throw notFoundError("user_not_found", "User to vouch for not found.", "userIdToVouch");
+      }
+      const voucher = await loadUser(db, voucherUserId, session, "voucher_not_found");
 
-    // --- 2. USE A TRANSACTION FOR ATOMICITY ---
-    const transactionSession = client.startSession();
-    let finalVoucheeStatus: { socialProofVerified: boolean; vouchCount: number; } | null = null;
+      const vouchCount = (Number(vouchee.vouchCount) || 0) + 1;
+      const socialProofVerified = vouchCount >= VOUCHES_FOR_SOCIAL_PROOF || vouchee.socialProofVerified === true;
 
-    try {
-      await transactionSession.withTransaction(async () => {
-        // --- Get the user being vouched for ---
-        const vouchee = await db.collection<User>("users").findOne({ _id: voucheeId }, { session: transactionSession });
+      await db.collection("users").updateOne(
+        { _id: voucheeId },
+        { $set: { vouchCount, ...(socialProofVerified ? { socialProofVerified: true } : {}) } },
+        { session }
+      );
 
-        if (!vouchee) {
-            // We must throw an error inside a transaction to abort it
-            throw new Error("User to vouch for not found");
-        }
-        
-        const currentVouchCount = vouchee.vouchCount || 0;
-        const newVouchCount = currentVouchCount + 1;
-        const shouldBeVerified = newVouchCount >= 2;
+      const vouchInsert = await db
+        .collection("vouches")
+        .insertOne({ voucherId, voucheeId, createdAt: new Date() }, { session });
 
-        const updateData: { $inc: { vouchCount: 1 }, $set?: { socialProofVerified: boolean } } = {
-            $inc: { vouchCount: 1 }
-        };
-
-        if (shouldBeVerified && !vouchee.socialProofVerified) {
-            updateData.$set = { socialProofVerified: true };
-        }
-        
-        // --- Update the user being vouched for ---
-        await db.collection("users").updateOne(
-          { _id: voucheeId },
-          updateData,
-          { session: transactionSession }
-        );
-
-        // --- Reward the voucher ---
-        await db.collection("users").updateOne(
-          { _id: voucherId },
-          { $inc: { balance: VOUCH_REWARD } },
-          { session: transactionSession }
-        );
-
-        // --- Record the vouch to prevent duplicates in the future ---
-        await db.collection("vouches").insertOne(
-          {
-            voucherId: voucherId,
-            voucheeId: voucheeId,
-            createdAt: new Date(),
-          },
-          { session: transactionSession }
-        );
-
-        finalVoucheeStatus = {
-            socialProofVerified: shouldBeVerified,
-            vouchCount: newVouchCount,
-        };
+      // The reward is platform-funded, so it is journaled against platform_grants.
+      await db
+        .collection("users")
+        .updateOne({ _id: voucherId }, balanceSet(voucher.balanceCents + VOUCH_REWARD_CENTS), { session });
+      await recordLedgerJournal(db, session, {
+        type: "VOUCH_REWARD",
+        referenceId: vouchInsert.insertedId.toString(),
+        postings: buildPlatformGrantPostings({
+          walletAccount: walletAccountForRole(voucher.role, voucher.id),
+          amountCents: VOUCH_REWARD_CENTS,
+          memo: `Vouch reward for vouching user ${data.userIdToVouch}`,
+        }),
+        requestId,
+        metadata: { voucherId: voucher.id, voucheeId: data.userIdToVouch },
       });
-    } catch (error: any) {
-        // Handle specific transaction errors, like the user not being found
-        if (error.message === "User to vouch for not found") {
-            return NextResponse.json({ error: "User to vouch for not found" }, { status: 404 });
-        }
-        // Re-throw other errors to be caught by the outer catch block
-        throw error;
-    } finally {
-      await transactionSession.endSession();
-    }
 
-    if (!finalVoucheeStatus) {
-        throw new Error("Transaction failed to complete and did not return a status.");
-    }
-
-    return NextResponse.json({
-      message: `Successfully vouched. $${VOUCH_REWARD} has been added to your balance.`,
-      voucheeStatus: finalVoucheeStatus,
+      return { socialProofVerified, vouchCount };
     });
 
+    return jsonWithRequestId(
+      {
+        message: `Successfully vouched. ${formatCents(VOUCH_REWARD_CENTS)} has been added to your balance.`,
+        voucheeStatus,
+      },
+      requestId
+    );
   } catch (error) {
-    console.error("Vouch API Error:", error);
-    return new NextResponse("Internal Server Error", { status: 500 });
+    console.error("[POST /api/user/vouch]", error);
+    return errorToResponse(error, requestId);
   }
 }

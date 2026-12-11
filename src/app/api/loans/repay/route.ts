@@ -1,82 +1,114 @@
 // src/app/api/loans/repay/route.ts
-import { NextResponse } from "next/server";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/app/api/auth/[...nextauth]/route";
+import { ObjectId } from "mongodb";
 import clientPromise from "@/lib/mongodb";
-import { Db, ObjectId } from "mongodb";
-import { calculateRiskScore } from "../../ml/risk-score/route"; // Import the centralized function
+import {
+  errorToResponse,
+  notFoundError,
+  parseJsonBody,
+  resolveRequestId,
+} from "@/lib/api-error";
+import { buildScopeKey, extractIdempotencyKey, withIdempotentResponse } from "@/lib/idempotency";
+import { ensureLedgerIndexes, recordLedgerJournal } from "@/lib/ledger";
+import { loanSnapshotFromDocument, planLoanRepayment } from "@/lib/loan-operations";
+import { centsToDollars, dollarsToCents } from "@/lib/money";
+import { calculateRiskScore } from "@/lib/risk-engine";
+import { balanceSet, loadUser, requireUserId, runTransaction } from "@/lib/route-helpers";
+import { repayLoanSchema } from "@/lib/schemas";
 
 export async function POST(request: Request) {
-  const session = await getServerSession(authOptions);
-  if (!session?.user?.id) {
-    return new NextResponse("Unauthorized", { status: 401 });
-  }
-  const userId = session.user.id;
-
-  const { loanId, amount } = await request.json();
-
-  if (!loanId || !ObjectId.isValid(loanId)) {
-    return NextResponse.json({ error: "Invalid loan ID" }, { status: 400 });
-  }
-
-  const client = await clientPromise;
-  const db = client.db();
-  const dbSession = client.startSession();
+  const requestId = resolveRequestId(request);
 
   try {
-    const repaymentResult = await dbSession.withTransaction(async () => {
-      const loan = await db.collection("loans").findOne({
-        _id: new ObjectId(loanId),
-        userId: userId,
-        status: "funded",
-      }, { session: dbSession });
+    const userId = await requireUserId();
+    const { data } = await parseJsonBody(request, repayLoanSchema);
+    const endpoint = "POST /api/loans/repay";
+    const idempotencyKey = extractIdempotencyKey(request) ?? undefined;
+    const idempotencyScopeKey = idempotencyKey ? buildScopeKey(userId, endpoint, idempotencyKey) : undefined;
+    const requestedCents = data.amount !== undefined ? dollarsToCents(data.amount) : undefined;
 
-      if (!loan) {
-        throw new Error("Loan not found or not in a repayable state");
-      }
-      
-      const borrower = await db.collection("users").findOne({ _id: new ObjectId(userId) }, { session: dbSession });
+    const client = await clientPromise;
+    const db = client.db();
+    await ensureLedgerIndexes(db);
 
-      const totalDue = loan.amount * (1 + (loan.interestRate / 100) * (loan.duration / 12));
-      const remainingDue = totalDue - (loan.repaidAmount || 0);
-      const repaymentAmount = amount ? Number(amount) : remainingDue;
+    return await withIdempotentResponse({
+      db,
+      request,
+      requestId,
+      userId,
+      endpoint,
+      payload: data,
+      execute: async () => {
+        const result = await runTransaction(client, async (session) => {
+          const loanObjectId = new ObjectId(data.loanId);
+          const loanDoc = await db.collection("loans").findOne({ _id: loanObjectId }, { session });
+          if (!loanDoc) {
+            throw notFoundError("loan_not_found", "Loan not found.", "loanId");
+          }
+          const loan = loanSnapshotFromDocument(loanDoc);
 
-      if (repaymentAmount <= 0) throw new Error("Invalid repayment amount");
-      if (repaymentAmount > remainingDue + 0.01) throw new Error("Repayment amount exceeds remaining balance.");
-      if (borrower && borrower.balance < repaymentAmount) throw new Error("Insufficient balance for this repayment.");
+          const borrower = await loadUser(db, userId, session, "borrower_not_found");
+          const lender =
+            loan.lenderId && ObjectId.isValid(loan.lenderId)
+              ? await loadUser(db, loan.lenderId, session, "lender_not_found")
+              : { id: "", role: null, balanceCents: 0, walletLocked: false };
 
-      // Perform balance transfers
-      await db.collection("users").updateOne({ _id: new ObjectId(userId) }, { $inc: { balance: -repaymentAmount } }, { session: dbSession });
-      await db.collection("users").updateOne({ _id: new ObjectId(loan.lenderId) }, { $inc: { balance: repaymentAmount } }, { session: dbSession });
+          const plan = planLoanRepayment({ loan, actorId: userId, borrower, lender, requestedCents });
 
-      const newRepaidAmount = (loan.repaidAmount || 0) + repaymentAmount;
-      const isFullyRepaid = newRepaidAmount >= totalDue;
+          await db
+            .collection("users")
+            .updateOne({ _id: new ObjectId(borrower.id) }, balanceSet(plan.borrowerBalanceAfterCents), { session });
+          await db
+            .collection("users")
+            .updateOne({ _id: new ObjectId(lender.id) }, balanceSet(plan.lenderBalanceAfterCents), { session });
 
-      // Update loan status
-      await db.collection("loans").updateOne(
-        { _id: new ObjectId(loanId) },
-        {
-          $set: {
-            repaidAmount: newRepaidAmount,
-            status: isFullyRepaid ? "repaid" : "funded",
-            ...(isFullyRepaid && { repaidAt: new Date() }),
-          },
-        },
-        { session: dbSession }
-      );
-      
-      return { message: "Repayment successful", status: isFullyRepaid ? "repaid" : "funded" };
+          const nextStatus = plan.fullyRepaid ? "repaid" : "funded";
+          await db.collection("loans").updateOne(
+            { _id: loanObjectId },
+            {
+              $set: {
+                repaidAmountCents: plan.repaidAfterCents,
+                repaidAmount: centsToDollars(plan.repaidAfterCents),
+                totalDueCents: loan.totalDueCents,
+                amountCents: loan.principalCents,
+                status: nextStatus,
+                ...(plan.fullyRepaid ? { repaidAt: new Date() } : {}),
+              },
+            },
+            { session }
+          );
+
+          const journal = await recordLedgerJournal(db, session, {
+            type: "LOAN_REPAYMENT",
+            referenceId: loan.id,
+            postings: plan.postings,
+            idempotencyKey,
+            idempotencyScopeKey,
+            requestId,
+            metadata: {
+              repaymentCents: plan.repaymentCents,
+              principalPaidCents: plan.principalPaidCents,
+              interestPaidCents: plan.interestPaidCents,
+              remainingAfterCents: plan.remainingAfterCents,
+            },
+          });
+
+          return {
+            message: "Repayment successful",
+            status: nextStatus,
+            repaidAmount: centsToDollars(plan.repaymentCents),
+            repaidAmountCents: plan.repaymentCents,
+            remainingDue: centsToDollars(plan.remainingAfterCents),
+            remainingDueCents: plan.remainingAfterCents,
+            journalId: journal.journalId,
+          };
+        });
+
+        const newScore = await calculateRiskScore(db, userId, { amount: 0, duration: 0 });
+        return { statusCode: 200, body: { ...result, newScore } };
+      },
     });
-
-    // Recalculate score after successful transaction using the centralized function
-    const newScore = await calculateRiskScore(db, userId, { amount: 0, duration: 0 });
-
-    return NextResponse.json({ ...repaymentResult, newScore });
-
-  } catch (error: any) {
-    console.error("Repay Loan API Error:", error.message);
-    return NextResponse.json({ error: error.message }, { status: 500 });
-  } finally {
-    await dbSession.endSession();
+  } catch (error) {
+    console.error("[POST /api/loans/repay]", error);
+    return errorToResponse(error, requestId);
   }
 }

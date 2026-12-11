@@ -24,6 +24,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
 import Link from "next/link";
+import { readApiErrorMessage } from "@/lib/api-client";
 
 const formSchema = z.object({
   amount: z.coerce
@@ -190,7 +191,7 @@ export default function RequestLoanPage() {
 
       const responseData = await response.json();
       if (!response.ok) {
-        throw new Error(responseData.error || "The server rejected the request.");
+        throw new Error(readApiErrorMessage(responseData, "The server rejected the request."));
       }
 
       toast.success("Loan request created successfully!", {

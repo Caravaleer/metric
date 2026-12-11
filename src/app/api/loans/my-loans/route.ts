@@ -1,14 +1,21 @@
-import { NextResponse } from "next/server";
+// src/app/api/loans/my-loans/route.ts
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/app/api/auth/[...nextauth]/route";
 import clientPromise from "@/lib/mongodb";
+import {
+  errorToResponse,
+  jsonWithRequestId,
+  resolveRequestId,
+  unauthorizedError,
+} from "@/lib/api-error";
 
 export async function GET(request: Request) {
+  const requestId = resolveRequestId(request);
+
   try {
     const session = await getServerSession(authOptions);
-
     if (!session?.user?.id) {
-      return new NextResponse("Unauthorized", { status: 401 });
+      throw unauthorizedError();
     }
 
     const client = await clientPromise;
@@ -20,10 +27,9 @@ export async function GET(request: Request) {
       .sort({ requestedAt: -1 })
       .toArray();
 
-    return NextResponse.json(userLoans);
-
+    return jsonWithRequestId(userLoans, requestId);
   } catch (error) {
-    console.error("Fetch My Loans API Error:", error);
-    return new NextResponse("Internal Server Error", { status: 500 });
+    console.error("[GET /api/loans/my-loans]", error);
+    return errorToResponse(error, requestId);
   }
 }

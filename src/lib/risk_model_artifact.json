@@ -1,0 +1,199 @@
+{
+  "modelVersion": "metric-risk-lr-v2",
+  "algorithm": "logistic_regression_platt_calibrated",
+  "trainingData": {
+    "source": "synthetic",
+    "description": "Simulated borrowers from the generative model in ml/train_risk_model.py. Not real loan data.",
+    "seed": 42,
+    "totalSamples": 5000,
+    "trainSamples": 4000,
+    "holdoutSamples": 1000,
+    "defaultPrevalence": 0.2288,
+    "cvFolds": 5
+  },
+  "environment": {
+    "python": "3.12.3",
+    "numpy": "2.2.6",
+    "scikitLearn": "1.7.1"
+  },
+  "featureNames": [
+    "repayment_ratio",
+    "default_count",
+    "active_loan_progress",
+    "debt_to_balance_ratio",
+    "active_loan_count",
+    "collateral_ratio",
+    "log_balance"
+  ],
+  "droppedFeatures": [
+    {
+      "feature": "repaid_count",
+      "fittedWeight": 0.007784
+    }
+  ],
+  "scaler": {
+    "means": [
+      0.82960298,
+      0.324,
+      0.49570835,
+      1.86375957,
+      0.811,
+      0.21739297,
+      7.44724648
+    ],
+    "stds": [
+      0.26708858,
+      0.63405363,
+      0.16196755,
+      1.72308594,
+      0.90154257,
+      0.31534859,
+      1.18286251
+    ]
+  },
+  "model": {
+    "weights": [
+      -0.05627847,
+      0.19408063,
+      -0.16667122,
+      0.36096045,
+      0.09856586,
+      -0.22873214,
+      -0.43219464
+    ],
+    "intercept": -1.41052003
+  },
+  "calibration": {
+    "method": "platt_out_of_fold",
+    "slope": 0.98387381,
+    "intercept": -0.01648435
+  },
+  "scoreMapping": {
+    "minScore": 300,
+    "maxScore": 850,
+    "lowRiskThreshold": 750,
+    "mediumRiskThreshold": 600
+  },
+  "metrics": {
+    "decisionThreshold": 0.5,
+    "cvAccuracyMean": 0.781,
+    "cvAccuracyStd": 0.0056,
+    "cvRocAucMean": 0.7351,
+    "cvRocAucStd": 0.0049,
+    "cvBrierMean": 0.1535,
+    "holdoutAccuracy": 0.786,
+    "holdoutMajorityClassAccuracy": 0.771,
+    "holdoutPrecision": 0.619,
+    "holdoutRecall": 0.1703,
+    "holdoutF1": 0.2671,
+    "holdoutRocAuc": 0.7154,
+    "holdoutAveragePrecision": 0.4663,
+    "holdoutLogLoss": 0.4808,
+    "holdoutBrier": 0.1551,
+    "holdoutBrierUncalibrated": 0.1551,
+    "holdoutBrierPrevalenceOnly": 0.1766,
+    "holdoutEce": 0.0295,
+    "confusionMatrix": {
+      "tn": 747,
+      "fp": 24,
+      "fn": 190,
+      "tp": 39
+    },
+    "calibrationTable": [
+      {
+        "count": 100,
+        "meanPredicted": 0.0587,
+        "observedRate": 0.06
+      },
+      {
+        "count": 100,
+        "meanPredicted": 0.0873,
+        "observedRate": 0.06
+      },
+      {
+        "count": 100,
+        "meanPredicted": 0.1117,
+        "observedRate": 0.16
+      },
+      {
+        "count": 100,
+        "meanPredicted": 0.1387,
+        "observedRate": 0.17
+      },
+      {
+        "count": 100,
+        "meanPredicted": 0.167,
+        "observedRate": 0.17
+      },
+      {
+        "count": 100,
+        "meanPredicted": 0.2045,
+        "observedRate": 0.28
+      },
+      {
+        "count": 100,
+        "meanPredicted": 0.2478,
+        "observedRate": 0.2
+      },
+      {
+        "count": 100,
+        "meanPredicted": 0.3043,
+        "observedRate": 0.2
+      },
+      {
+        "count": 100,
+        "meanPredicted": 0.3865,
+        "observedRate": 0.41
+      },
+      {
+        "count": 100,
+        "meanPredicted": 0.5446,
+        "observedRate": 0.58
+      }
+    ]
+  },
+  "signAudit": [
+    {
+      "feature": "repayment_ratio",
+      "expectedSign": -1,
+      "learnedSign": -1,
+      "matches": true
+    },
+    {
+      "feature": "default_count",
+      "expectedSign": 1,
+      "learnedSign": 1,
+      "matches": true
+    },
+    {
+      "feature": "active_loan_progress",
+      "expectedSign": -1,
+      "learnedSign": -1,
+      "matches": true
+    },
+    {
+      "feature": "debt_to_balance_ratio",
+      "expectedSign": 1,
+      "learnedSign": 1,
+      "matches": true
+    },
+    {
+      "feature": "active_loan_count",
+      "expectedSign": 1,
+      "learnedSign": 1,
+      "matches": true
+    },
+    {
+      "feature": "collateral_ratio",
+      "expectedSign": -1,
+      "learnedSign": -1,
+      "matches": true
+    },
+    {
+      "feature": "log_balance",
+      "expectedSign": -1,
+      "learnedSign": -1,
+      "matches": true
+    }
+  ]
+}

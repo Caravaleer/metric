@@ -8,6 +8,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import { Briefcase, Landmark, Users } from "lucide-react";
+import { readApiErrorMessage } from "@/lib/api-client";
 
 export default function SelectRolePage() {
   const router = useRouter();
@@ -30,7 +31,7 @@ export default function SelectRolePage() {
 
       if (!response.ok) {
         const data = await response.json();
-        throw new Error(data.error || "Failed to set role.");
+        throw new Error(readApiErrorMessage(data, "Failed to set role."));
       }
       
       // Manually trigger a session update to fetch the new role

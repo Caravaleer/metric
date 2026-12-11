@@ -10,6 +10,7 @@ import { DollarSign, TrendingUp, Landmark, Wallet, RefreshCw, SlidersHorizontal,
 import InsurancePoolCard from "@/components/InsurancePoolCard";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
+import { readApiErrorMessage } from "@/lib/api-client";
 
 
 interface Loan {
@@ -79,7 +80,7 @@ export default function LenderDashboard() {
             });
             if (!response.ok) {
                 const data = await response.json();
-                throw new Error(data.error || "Funding failed.");
+                throw new Error(readApiErrorMessage(data, "Funding failed."));
             }
             toast.success("Loan funded successfully!");
             fetchData();

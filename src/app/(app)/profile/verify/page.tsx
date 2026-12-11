@@ -132,11 +132,14 @@ export default function VerificationPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ verificationType: type, value: true }),
       });
-      if (!response.ok) throw new Error("Verification failed on the server.");
+      if (!response.ok) {
+        const body = await response.json().catch(() => null);
+        throw new Error(body?.error?.message ?? "Verification failed on the server.");
+      }
 
       await fetchVerificationStatus(); // ✅ always refresh from DB
       toast.success(
-        `${type === "anonAadhaar" ? "Anon Aadhaar" : "Social Proof"} verification successful!`
+        `${type === "anonAadhaar" ? "Anon Aadhaar (simulated)" : "Social Proof"} verification recorded.`
       );
     } catch (error: any) {
       toast.error("Verification Error", { description: error.message });

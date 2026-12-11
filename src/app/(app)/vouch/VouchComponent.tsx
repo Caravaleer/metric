@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import { useState } from "react";
 import { useSession } from "next-auth/react";
+import { readApiErrorMessage } from "@/lib/api-client";
 
 export default function VouchComponent() {
   const { data: session, status } = useSession();
@@ -30,7 +31,7 @@ export default function VouchComponent() {
       });
 
       const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Failed to vouch for user.");
+      if (!response.ok) throw new Error(readApiErrorMessage(data, "Failed to vouch for user."));
 
       toast.success("Vouch successful!", { description: data.message });
     } catch (error: any) {
