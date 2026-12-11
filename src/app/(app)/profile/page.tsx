@@ -12,6 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import Link from "next/link";
 import { CheckCircle, ExternalLink } from "lucide-react";
 import Image from "next/image"; // Import the Image component
+import { readApiErrorMessage } from "@/lib/api-client";
 
 
 interface LinkedAccount {
@@ -27,6 +28,7 @@ interface UserProfile {
   balance: number;
   linkedAccounts: LinkedAccount[];
   anonAadhaarVerified: boolean;
+  anonAadhaarSimulated?: boolean;
   socialProofVerified: boolean;
 }
 
@@ -89,7 +91,7 @@ export default function ProfilePage() {
 
       if (!response.ok) {
         const data = await response.json();
-        throw new Error(data.error || "Failed to link wallet.");
+        throw new Error(readApiErrorMessage(data, "Failed to link wallet."));
       }
 
       toast.success("Wallet linked successfully!");
@@ -115,7 +117,7 @@ export default function ProfilePage() {
       });
       if (!response.ok) {
         const data = await response.json();
-        throw new Error(data.error || "Failed to update role.");
+        throw new Error(readApiErrorMessage(data, "Failed to update role."));
       }
       await update({ role: selectedRole });
       await fetchProfile();
@@ -152,7 +154,7 @@ export default function ProfilePage() {
                   <div className="flex items-center justify-between p-4 border rounded-lg border-white/10 bg-white/[0.02]">
                     <span className="text-white/80">Anon Aadhaar</span>
                     {profile.anonAadhaarVerified ? (
-                      <span className="flex items-center text-green-400 font-medium"><CheckCircle className="mr-2 h-4 w-4" /> Verified</span>
+                      <span className="flex items-center text-green-400 font-medium"><CheckCircle className="mr-2 h-4 w-4" /> {profile.anonAadhaarSimulated ? "Verified (simulated)" : "Verified"}</span>
                     ) : (
                       <Link href="/profile/verify"><Button variant="link" className="text-blue-400">Verify Now <ExternalLink className="ml-2 h-4 w-4"/></Button></Link>
                     )}

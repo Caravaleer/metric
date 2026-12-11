@@ -1,26 +1,36 @@
 // src/app/api/loans/pending/route.ts
-import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
+import { ObjectId } from "mongodb";
 import { authOptions } from "@/app/api/auth/[...nextauth]/route";
 import clientPromise from "@/lib/mongodb";
-import { ObjectId } from "mongodb";
+import {
+  errorToResponse,
+  jsonWithRequestId,
+  resolveRequestId,
+  unauthorizedError,
+} from "@/lib/api-error";
 
 export async function GET(request: Request) {
+  const requestId = resolveRequestId(request);
+
   try {
     const session = await getServerSession(authOptions);
-
-    if (!session || !session.user) {
-      return new NextResponse("Unauthorized", { status: 401 });
+    if (!session?.user?.id) {
+      throw unauthorizedError();
     }
 
     const client = await clientPromise;
     const db = client.db();
 
-    const pendingLoans = await db.collection("loans").find({ status: "pending" }).toArray();
-    
+    const pendingLoans = await db
+      .collection("loans")
+      .find({ status: "pending" })
+      .sort({ requestedAt: -1 })
+      .toArray();
+
     const loanDetails = await Promise.all(
       pendingLoans.map(async (loan) => {
-        if (!loan.userId || !ObjectId.isValid(loan.userId)) {
+        if (!loan.userId || !ObjectId.isValid(String(loan.userId))) {
           return {
             ...loan,
             borrowerIdentifier: "Unknown Borrower",
@@ -29,30 +39,31 @@ export async function GET(request: Request) {
           };
         }
 
-        const user = await db.collection("users").findOne({ _id: new ObjectId(loan.userId) });
+        const user = await db
+          .collection("users")
+          .findOne({ _id: new ObjectId(String(loan.userId)) });
 
         if (user) {
           return {
             ...loan,
             borrowerIdentifier: user.email || user._id.toString(),
-            anonAadhaarVerified: !!user.anonAadhaarVerified,
-            socialProofVerified: !!user.socialProofVerified,
-          };
-        } else {
-          return {
-            ...loan,
-            borrowerIdentifier: "Borrower Not Found",
-            anonAadhaarVerified: false,
-            socialProofVerified: false,
+            anonAadhaarVerified: Boolean(user.anonAadhaarVerified),
+            socialProofVerified: Boolean(user.socialProofVerified),
           };
         }
+
+        return {
+          ...loan,
+          borrowerIdentifier: "Borrower Not Found",
+          anonAadhaarVerified: false,
+          socialProofVerified: false,
+        };
       })
     );
 
-    return NextResponse.json(loanDetails);
-
+    return jsonWithRequestId(loanDetails, requestId);
   } catch (error) {
-    console.error("Fetch Pending Loans API Error:", error);
-    return new NextResponse("Internal Server Error", { status: 500 });
+    console.error("[GET /api/loans/pending]", error);
+    return errorToResponse(error, requestId);
   }
 }

@@ -10,6 +10,7 @@ import { Progress } from "@/components/ui/progress";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { ethers } from "ethers";
+import { readApiErrorMessage } from "@/lib/api-client";
 
 interface Loan {
   _id: string;
@@ -60,7 +61,7 @@ export default function RepaymentsPage() {
       });
       const responseData = await response.json();
       if (!response.ok) {
-        throw new Error(responseData.error || `Repayment failed.`);
+        throw new Error(readApiErrorMessage(responseData, `Repayment failed.`));
       }
       toast.success(`Repayment successful!`, {
         description: `Your new credit score is ${responseData.newScore}.`,
@@ -84,7 +85,7 @@ export default function RepaymentsPage() {
       });
        const responseData = await response.json();
       if (!response.ok) {
-        throw new Error(responseData.error || `Failed to process default.`);
+        throw new Error(readApiErrorMessage(responseData, `Failed to process default.`));
       }
       toast.warning(`Loan marked as defaulted.`, {
         description: `Your wallet is now locked and a repayment plan has been created. Your new score is ${responseData.newScore}.`,

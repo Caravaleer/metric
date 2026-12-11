@@ -1,28 +1,35 @@
-import { NextResponse } from "next/server";
+// src/app/api/loans/funded-by-me/route.ts
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/app/api/auth/[...nextauth]/route";
 import clientPromise from "@/lib/mongodb";
+import {
+  errorToResponse,
+  jsonWithRequestId,
+  resolveRequestId,
+  unauthorizedError,
+} from "@/lib/api-error";
 
 export async function GET(request: Request) {
+  const requestId = resolveRequestId(request);
+
   try {
     const session = await getServerSession(authOptions);
     if (!session?.user?.id) {
-      return new NextResponse("Unauthorized", { status: 401 });
+      throw unauthorizedError();
     }
 
     const client = await clientPromise;
     const db = client.db();
 
-    // Find all loans where the lenderId matches the current user's ID
     const fundedLoans = await db
       .collection("loans")
       .find({ lenderId: session.user.id })
+      .sort({ fundedAt: -1 })
       .toArray();
 
-    return NextResponse.json(fundedLoans);
-
+    return jsonWithRequestId(fundedLoans, requestId);
   } catch (error) {
-    console.error("Fetch Funded-By-Me Loans API Error:", error);
-    return new NextResponse("Internal Server Error", { status: 500 });
+    console.error("[GET /api/loans/funded-by-me]", error);
+    return errorToResponse(error, requestId);
   }
 }

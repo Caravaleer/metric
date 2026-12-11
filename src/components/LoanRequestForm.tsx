@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { loanRequestSchema, LoanRequestFormValues } from "@/lib/schemas/loan-schema";
 import { toast } from "sonner";
+import { readApiErrorMessage } from "@/lib/api-client";
 
 interface LoanRequestFormProps {
   onLoanSubmitted: (data: { creditScore: number }) => void;
@@ -40,7 +41,7 @@ export default function LoanRequestForm({ onLoanSubmitted }: LoanRequestFormProp
       const data = await response.json();
 
       if (!response.ok) {
-        throw new Error(data.error || "Something went wrong.");
+        throw new Error(readApiErrorMessage(data, "Something went wrong."));
       }
 
       toast.success("Loan request submitted!", {

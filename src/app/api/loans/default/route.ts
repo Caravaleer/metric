@@ -1,108 +1,161 @@
 // src/app/api/loans/default/route.ts
-import { NextResponse } from "next/server";
-import { getServerSession } from "next-auth";
-import { authOptions } from "@/app/api/auth/[...nextauth]/route";
-import clientPromise from "@/lib/mongodb";
 import { ObjectId } from "mongodb";
-import { calculateRiskScore } from "../../ml/risk-score/route";
+import clientPromise from "@/lib/mongodb";
+import {
+  errorToResponse,
+  notFoundError,
+  parseJsonBody,
+  resolveRequestId,
+} from "@/lib/api-error";
+import { buildScopeKey, extractIdempotencyKey, withIdempotentResponse } from "@/lib/idempotency";
+import { ensureLedgerIndexes, recordLedgerJournal } from "@/lib/ledger";
+import { loanSnapshotFromDocument, planLoanDefault } from "@/lib/loan-operations";
+import { centsToDollars } from "@/lib/money";
+import { calculateRiskScore } from "@/lib/risk-engine";
+import {
+  balanceSet,
+  loadUser,
+  readInsurancePoolCents,
+  requireUserId,
+  runTransaction,
+  writeInsurancePoolCents,
+} from "@/lib/route-helpers";
+import { defaultLoanSchema } from "@/lib/schemas";
+
+const ONE_WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 
 export async function POST(request: Request) {
-  const session = await getServerSession(authOptions);
-  if (!session?.user?.id) {
-    return new NextResponse("Unauthorized", { status: 401 });
-  }
-  // Assign the validated ID to a constant for type safety
-  const userId = session.user.id;
-
-  const { loanId } = await request.json();
-  if (!loanId || !ObjectId.isValid(loanId)) {
-    return NextResponse.json({ error: "Invalid loan ID" }, { status: 400 });
-  }
-
-  const client = await clientPromise;
-  const db = client.db();
-  const dbSession = client.startSession();
+  const requestId = resolveRequestId(request);
 
   try {
-    const result = await dbSession.withTransaction(async () => {
-      const loanToDefault = await db.collection("loans").findOne({
-        _id: new ObjectId(loanId),
-        userId: userId, // Use the type-safe constant
-        status: "funded",
-      }, { session: dbSession });
+    const userId = await requireUserId();
+    const { data } = await parseJsonBody(request, defaultLoanSchema);
+    const endpoint = "POST /api/loans/default";
+    const idempotencyKey = extractIdempotencyKey(request) ?? undefined;
+    const idempotencyScopeKey = idempotencyKey ? buildScopeKey(userId, endpoint, idempotencyKey) : undefined;
 
-      if (!loanToDefault) {
-        throw new Error("Loan not found or not in a state that can be defaulted.");
-      }
+    const client = await clientPromise;
+    const db = client.db();
+    await ensureLedgerIndexes(db);
 
-      await db.collection("loans").updateOne(
-        { _id: loanToDefault._id },
-        { $set: { status: "defaulted", defaultedAt: new Date() } },
-        { session: dbSession }
-      );
+    return await withIdempotentResponse({
+      db,
+      request,
+      requestId,
+      userId,
+      endpoint,
+      payload: data,
+      execute: async () => {
+        const result = await runTransaction(client, async (session) => {
+          const loanObjectId = new ObjectId(data.loanId);
+          const loanDoc = await db.collection("loans").findOne({ _id: loanObjectId }, { session });
+          if (!loanDoc) {
+            throw notFoundError("loan_not_found", "Loan not found.", "loanId");
+          }
+          const loan = loanSnapshotFromDocument(loanDoc);
 
-      await db.collection("users").updateOne(
-          { _id: new ObjectId(userId) }, // Use the type-safe constant
-          { $set: { walletLocked: true } },
-          { session: dbSession }
-      );
+          const lender =
+            loan.lenderId && ObjectId.isValid(loan.lenderId)
+              ? await loadUser(db, loan.lenderId, session, "lender_not_found")
+              : { id: "", role: null, balanceCents: 0, walletLocked: false };
+          const poolBalanceCents = await readInsurancePoolCents(db, session);
 
-      const insurancePayoutPercentage = 0.8;
-      const compensationAmount = loanToDefault.amount * insurancePayoutPercentage;
-      
-      const insurancePool = await db.collection("platform_meta").findOne({ docId: "insurancePool" }, { session: dbSession });
-      const poolBalance = insurancePool?.balance || 0;
-      const payoutAmount = Math.min(compensationAmount, poolBalance);
+          const plan = planLoanDefault({ loan, actorId: userId, lender, poolBalanceCents });
+          const now = new Date();
 
-      if (payoutAmount > 0) {
-        await db.collection("platform_meta").updateOne(
-          { docId: "insurancePool" },
-          { $inc: { balance: -payoutAmount } },
-          { session: dbSession }
-        );
-        await db.collection("users").updateOne({ _id: new ObjectId(loanToDefault.lenderId) }, { $inc: { balance: payoutAmount } }, { session: dbSession });
+          await db.collection("loans").updateOne(
+            { _id: loanObjectId },
+            { $set: { status: "defaulted", defaultedAt: now } },
+            { session }
+          );
+          await db.collection("users").updateOne(
+            { _id: new ObjectId(userId) },
+            { $set: { walletLocked: true, walletLockedAt: now } },
+            { session }
+          );
 
-        await db.collection("transactions").insertOne({
-          type: "INSURANCE_PAYOUT",
-          amount: payoutAmount,
-          loanId: loanToDefault._id,
-          lenderId: loanToDefault.lenderId,
-          timestamp: new Date(),
-        }, { session: dbSession });
-      }
+          if (plan.payoutCents > 0) {
+            await writeInsurancePoolCents(db, plan.poolBalanceAfterCents, session);
+            await db
+              .collection("users")
+              .updateOne({ _id: new ObjectId(lender.id) }, balanceSet(plan.lenderBalanceAfterCents), { session });
+            await db.collection("transactions").insertOne(
+              {
+                type: "INSURANCE_PAYOUT",
+                amount: centsToDollars(plan.payoutCents),
+                amountCents: plan.payoutCents,
+                loanId: loanObjectId,
+                lenderId: lender.id,
+                timestamp: now,
+              },
+              { session }
+            );
+          }
 
-      const remainingAmount = loanToDefault.amount - payoutAmount;
-      if (remainingAmount > 0) {
-          await db.collection("repayment_plans").insertOne({
-              loanId: loanToDefault._id,
-              borrowerId: userId, // Use the type-safe constant
-              lenderId: loanToDefault.lenderId,
-              remainingAmount: remainingAmount,
-              installments: [
-                  { amount: remainingAmount / 4, dueDate: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000), status: 'pending' },
-                  { amount: remainingAmount / 4, dueDate: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000), status: 'pending' },
-                  { amount: remainingAmount / 4, dueDate: new Date(Date.now() + 21 * 24 * 60 * 60 * 1000), status: 'pending' },
-                  { amount: remainingAmount / 4, dueDate: new Date(Date.now() + 28 * 24 * 60 * 60 * 1000), status: 'pending' },
-              ],
-              createdAt: new Date(),
-          }, { session: dbSession });
-      }
+          if (plan.remainingCents > 0) {
+            await db.collection("repayment_plans").insertOne(
+              {
+                loanId: loanObjectId,
+                borrowerId: userId,
+                lenderId: lender.id,
+                remainingAmount: centsToDollars(plan.remainingCents),
+                remainingAmountCents: plan.remainingCents,
+                installments: plan.installmentsCents.map((cents, index) => ({
+                  installmentNumber: index + 1,
+                  amount: centsToDollars(cents),
+                  amountCents: cents,
+                  dueDate: new Date(now.getTime() + (index + 1) * ONE_WEEK_MS),
+                  status: "pending",
+                })),
+                createdAt: now,
+              },
+              { session }
+            );
+          }
 
-      return { payoutAmount };
+          // A loan whose principal is fully repaid (only interest outstanding)
+          // moves no principal, so there is nothing to journal.
+          const journal =
+            plan.postings.length > 0
+              ? await recordLedgerJournal(db, session, {
+                  type: "LOAN_DEFAULT",
+                  referenceId: loan.id,
+                  postings: plan.postings,
+                  idempotencyKey,
+                  idempotencyScopeKey,
+                  requestId,
+                  metadata: {
+                    outstandingPrincipalCents: plan.outstandingPrincipalCents,
+                    payoutCents: plan.payoutCents,
+                    remainingCents: plan.remainingCents,
+                    poolBalanceBeforeCents: poolBalanceCents,
+                  },
+                })
+              : null;
+
+          return {
+            payoutAmount: centsToDollars(plan.payoutCents),
+            payoutAmountCents: plan.payoutCents,
+            remainingAmount: centsToDollars(plan.remainingCents),
+            remainingAmountCents: plan.remainingCents,
+            installments: plan.installmentsCents.map(centsToDollars),
+            journalId: journal?.journalId ?? null,
+          };
+        });
+
+        const newScore = await calculateRiskScore(db, userId, { amount: 0, duration: 0 });
+        return {
+          statusCode: 200,
+          body: {
+            message: "Loan marked as defaulted and insurance payout processed.",
+            ...result,
+            newScore,
+          },
+        };
+      },
     });
-
-    const newScore = await calculateRiskScore(db, userId, { amount: 0, duration: 0 }); // Use the type-safe constant
-
-    return NextResponse.json({
-      message: "Loan marked as defaulted and insurance payout processed.",
-      payoutAmount: result.payoutAmount,
-      newScore,
-    });
-
-  } catch (error: any) {
-    console.error("Default Loan API Error:", error.message);
-    return NextResponse.json({ error: error.message }, { status: 500 });
-  } finally {
-    await dbSession.endSession();
+  } catch (error) {
+    console.error("[POST /api/loans/default]", error);
+    return errorToResponse(error, requestId);
   }
 }
