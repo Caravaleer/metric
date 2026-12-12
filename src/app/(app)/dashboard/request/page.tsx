@@ -1,30 +1,33 @@
-// src/app/(app)/dashboard/request/page.tsx
 "use client";
 
-import { useState, useEffect } from "react";
-import { useForm, SubmitHandler, Controller } from "react-hook-form";
+import { useEffect, useState } from "react";
+import { useForm, SubmitHandler, Controller, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import * as z from "zod";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { ethers } from "ethers";
+import { AlertTriangle, Calculator, Loader2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import {
-  Form,
-  FormControl,
-  FormField,
-  FormItem,
-  FormLabel,
-  FormMessage,
-  FormDescription,
-} from "@/components/ui/form";
+import { Form, FormControl, FormDescription, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
-import Link from "next/link";
-import { readApiErrorMessage } from "@/lib/api-client";
+import { Skeleton } from "@/components/ui/skeleton";
+import ReasonCodeList, { type ReasonCode } from "@/components/ReasonCodeList";
+import {
+  EmptyState,
+  ErrorState,
+  PageHeader,
+  RiskBadge,
+  SectionCard,
+  TierBadge,
+  verificationTier,
+} from "@/components/page-kit";
+import { fetchJson } from "@/lib/api-client";
+import { formatDollars, formatMonths, formatPercent } from "@/lib/format";
+import { calculateTotalDueCents, dollarsToCents, formatCents } from "@/lib/money";
 
 const formSchema = z.object({
   amount: z.coerce
@@ -38,17 +41,44 @@ const formSchema = z.object({
 
 type FormValues = z.infer<typeof formSchema>;
 
+interface RiskAssessment {
+  score: number;
+  riskTier: string;
+  recommendedInterestRate: number;
+  reasonCodes?: ReasonCode[];
+}
+
 interface LoanTerms {
   creditScore: number;
   interestRate: number;
   maxLoanCap: number;
-  totalRepayment: number;
+  totalRepaymentCents: number;
+  durationInMonths: number;
+  amount: number;
+  collateral: number;
+  reasonCodes: ReasonCode[];
+  /** Form values the terms were computed for; edits after that make them stale. */
+  key: string;
 }
 
 interface UserProfile {
-    balance: number;
-    anonAadhaarVerified: boolean;
-    socialProofVerified: boolean;
+  balance: number;
+  walletLocked?: boolean;
+  anonAadhaarVerified: boolean;
+  socialProofVerified: boolean;
+}
+
+/** Borrowing limit multiplier on collateral for each verification tier. */
+const TIER_MULTIPLIER: Record<1 | 2 | 3, number> = { 1: 1, 2: 2, 3: 5 };
+
+function toMonths(value: number, unit: FormValues["durationUnit"]): number {
+  if (unit === "years") return value * 12;
+  if (unit === "days") return Math.ceil(value / 30);
+  return value;
+}
+
+function valuesKey(v: Partial<FormValues>): string {
+  return JSON.stringify([Number(v.amount), Number(v.durationValue), v.durationUnit, Number(v.collateral || 0)]);
 }
 
 export default function RequestLoanPage() {
@@ -57,207 +87,154 @@ export default function RequestLoanPage() {
   const [isCheckingTerms, setIsCheckingTerms] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
-  const [mtrcPrice] = useState(1); // Mock price for MTRC token
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
-  useEffect(() => {
-    const fetchProfile = async () => {
-        try {
-            const res = await fetch('/api/user/profile');
-            const data = await res.json();
-            if(res.ok) {
-                setUserProfile(data);
-            }
-        } catch (error) {
-            console.error("Failed to fetch profile");
-        }
-    };
-    fetchProfile();
-  }, []);
+  const loadProfile = () => {
+    setProfileError(null);
+    fetchJson<UserProfile>("/api/user/profile", "Could not load your wallet balance.")
+      .then(setUserProfile)
+      .catch((e: Error) => setProfileError(e.message));
+  };
+  useEffect(loadProfile, []);
 
   const form = useForm<FormValues>({
     resolver: zodResolver(formSchema),
     defaultValues: { amount: 5000, durationValue: 6, durationUnit: "months", collateral: 0 },
   });
+  const watched = useWatch({ control: form.control });
 
-  const getTier = () => {
-    if (userProfile?.anonAadhaarVerified && userProfile?.socialProofVerified) {
-        return 3;
-    }
-    if (userProfile?.anonAadhaarVerified) {
-        return 2;
-    }
-    return 1;
-  }
+  const tier = userProfile ? verificationTier(userProfile) : 1;
+  const multiplier = TIER_MULTIPLIER[tier];
+  const balance = userProfile?.balance ?? 0;
+  const liveCollateral = Number(watched.collateral || 0);
+  const liveLimit = liveCollateral * multiplier;
+  const termsStale = terms !== null && terms.key !== valuesKey(watched);
 
   const handleCheckTerms: SubmitHandler<FormValues> = async (values) => {
     setIsCheckingTerms(true);
+    setActionError(null);
     setTerms(null);
-
-    let durationInMonths = values.durationValue;
-    if (values.durationUnit === "years") durationInMonths = values.durationValue * 12;
-    if (values.durationUnit === "days") durationInMonths = Math.ceil(values.durationValue / 30);
-
+    const durationInMonths = toMonths(values.durationValue, values.durationUnit);
     try {
-      const scoreResponse = await fetch("/api/ml/risk-score", {
+      const risk = await fetchJson<RiskAssessment>("/api/ml/risk-score", "Could not calculate your credit score.", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          amount: values.amount,
-          duration: durationInMonths,
-          collateral: values.collateral,
-        }),
+        body: JSON.stringify({ amount: values.amount, duration: durationInMonths, collateral: values.collateral }),
       });
-      if (!scoreResponse.ok) throw new Error("Could not fetch credit score.");
-      const { score } = await scoreResponse.json();
-
-      let interestRate = 15;
-      if (score >= 750) interestRate = 5;
-      else if (score >= 600) interestRate = 10;
-
-      const tier = getTier();
-      let maxLoanCap = (values.collateral || 0) * 1; // Tier 1
-      if (tier === 2) {
-        maxLoanCap = (values.collateral || 0) * 2;
-      } else if (tier === 3) {
-        maxLoanCap = (values.collateral || 0) * 5;
-      }
-
-
-      const totalRepayment = values.amount * (1 + interestRate / 100);
-
-      if (values.amount > maxLoanCap && maxLoanCap > 0) {
-        toast.warning("Loan amount exceeds your cap", {
-          description: (
-            <span>
-              Based on your verification status, your maximum loan is ${maxLoanCap.toLocaleString()}.
-              <Link href="/profile/verify" className="underline font-bold ml-1">Verify your identity</Link> to increase your limit.
-            </span>
-          )
-        });
-      } else if (values.amount > 0 && maxLoanCap === 0 && values.collateral === 0) {
-        toast.info("Add Collateral to Get a Loan", {
-          description: "Please stake some collateral to be eligible for a loan.",
-        });
-      }
-
-
-      setTerms({ creditScore: score, interestRate, maxLoanCap, totalRepayment });
-    } catch (error: any) {
-      toast.error("Error checking terms", { description: error.message });
+      const collateral = values.collateral || 0;
+      // The server prices the loan with the model's recommended rate.
+      const interestRate = risk.recommendedInterestRate;
+      setTerms({
+        creditScore: risk.score,
+        interestRate,
+        maxLoanCap: collateral * multiplier,
+        totalRepaymentCents: calculateTotalDueCents(dollarsToCents(values.amount), interestRate, durationInMonths),
+        durationInMonths,
+        amount: values.amount,
+        collateral,
+        reasonCodes: risk.reasonCodes ?? [],
+        key: valuesKey(values),
+      });
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "Could not check your terms.");
     } finally {
       setIsCheckingTerms(false);
     }
   };
 
-    const handleFinalSubmit = async (loanTerms: LoanTerms) => {
+  const handleFinalSubmit = async (loanTerms: LoanTerms) => {
     setIsSubmitting(true);
+    setActionError(null);
     try {
-      if (!window.ethereum) {
-        throw new Error("MetaMask not found. Please install it.");
+      if (loanTerms.collateral > balance) {
+        throw new Error("Your collateral is larger than your wallet balance. Lower it and check terms again.");
       }
-      const provider = new ethers.BrowserProvider(window.ethereum);
-      await provider.send("eth_requestAccounts", []);
-        
-      const formValues = form.getValues();
-      let durationInMonths = formValues.durationValue;
-      if (formValues.durationUnit === "years") durationInMonths = formValues.durationValue * 12;
-      if (formValues.durationUnit === "days") durationInMonths = Math.ceil(formValues.durationValue / 30);
-
-      const loanData = {
-        amount: Number(formValues.amount),
-        duration: durationInMonths,
-        creditScore: Number(loanTerms.creditScore),
-        interestRate: Number(loanTerms.interestRate),
-        collateral: Number(formValues.collateral) || 0,
-      };
-
-      // Simulate staking
-      if (loanData.collateral > 0) {
-        if (!userProfile || userProfile.balance < loanData.collateral) {
-            throw new Error("Insufficient balance to stake collateral.");
-        }
-        toast.info("Staking collateral...", {
-            description: `Locking ${(loanData.collateral / mtrcPrice).toLocaleString()} MTRC in the contract.`
-        })
-        await new Promise(res => setTimeout(res, 2000)); // Simulate transaction time
-        setUserProfile(prev => prev ? {...prev, balance: prev.balance - loanData.collateral} : null);
-      }
-
-      const response = await fetch("/api/loans/request", {
+      await fetchJson("/api/loans/request", "The loan request could not be created.", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(loanData),
+        body: JSON.stringify({
+          amount: Number(loanTerms.amount),
+          duration: loanTerms.durationInMonths,
+          creditScore: Number(loanTerms.creditScore),
+          interestRate: Number(loanTerms.interestRate),
+          collateral: Number(loanTerms.collateral) || 0,
+        }),
       });
-
-      const responseData = await response.json();
-      if (!response.ok) {
-        throw new Error(readApiErrorMessage(responseData, "The server rejected the request."));
-      }
-
-      toast.success("Loan request created successfully!", {
-        description: `Your loan of $${loanData.amount.toLocaleString()} (${(loanData.amount / mtrcPrice).toLocaleString()} MTRC) is now pending.`
+      toast.success("Loan request submitted", {
+        description: `${formatDollars(loanTerms.amount)} is now waiting for a lender in the marketplace.`,
       });
       router.push("/dashboard");
-    } catch (error: any) {
-      console.error("SUBMISSION FAILED:", error);
-      toast.error("Submission Failed", { description: error.message });
-    } finally {
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "The loan request could not be created.");
       setIsSubmitting(false);
     }
   };
 
+  const overCap = terms !== null && terms.amount > terms.maxLoanCap;
+  const canSubmit = terms !== null && !termsStale && !overCap && !isSubmitting && !userProfile?.walletLocked;
+
   return (
-    <div className="space-y-8">
-      <h1 className="text-3xl font-bold">Request a New Loan</h1>
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-        <Card>
-          <CardHeader>
-            <CardTitle>Loan Details</CardTitle>
-            <CardDescription>Enter your desired amount, duration, and optional collateral.</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <Form {...form}>
-              <form onSubmit={form.handleSubmit(handleCheckTerms)} className="space-y-6">
-                {/* Amount */}
+    <div className="space-y-6">
+      <PageHeader
+        title="Request a loan"
+        description="Check your terms first: the score and rate come from the same model the server uses when it records your request."
+      />
+
+      {profileError && <ErrorState message={profileError} onRetry={loadProfile} />}
+
+      <div className="grid gap-6 lg:grid-cols-2">
+        <SectionCard title="Loan details">
+          <Form {...form}>
+            <form onSubmit={form.handleSubmit(handleCheckTerms)} className="space-y-6" noValidate>
+              <FormField
+                control={form.control}
+                name="amount"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>Amount</FormLabel>
+                    <FormControl>
+                      <div className="relative">
+                        <span
+                          className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3 text-muted-foreground"
+                          aria-hidden="true"
+                        >
+                          $
+                        </span>
+                        <Input type="number" inputMode="decimal" min={100} max={50000} className="pl-7" {...field} />
+                      </div>
+                    </FormControl>
+                    <FormDescription>Between $100 and $50,000.</FormDescription>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+
+              <div className="grid grid-cols-[1fr_auto] items-start gap-2">
                 <FormField
                   control={form.control}
-                  name="amount"
+                  name="durationValue"
                   render={({ field }) => (
                     <FormItem>
-                      <FormLabel>Loan Amount</FormLabel>
+                      <FormLabel>Term</FormLabel>
                       <FormControl>
-                        <div className="relative">
-                          <span className="absolute inset-y-0 left-0 flex items-center pl-3 text-gray-500">$</span>
-                          <Input type="number" placeholder="5,000" className="pl-7" {...field} />
-                        </div>
+                        <Input type="number" inputMode="numeric" min={1} {...field} />
                       </FormControl>
                       <FormMessage />
                     </FormItem>
                   )}
                 />
-
-                {/* Duration */}
-                <div className="flex items-end space-x-2">
-                  <FormField
-                    control={form.control}
-                    name="durationValue"
-                    render={({ field }) => (
-                      <FormItem className="flex-grow">
-                        <FormLabel>Loan Duration</FormLabel>
-                        <FormControl>
-                          <Input type="number" {...field} />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                  <Controller
-                    control={form.control}
-                    name="durationUnit"
-                    render={({ field }) => (
+                <Controller
+                  control={form.control}
+                  name="durationUnit"
+                  render={({ field }) => (
+                    <div className="space-y-2">
+                      <span className="block text-sm font-medium opacity-0" aria-hidden="true">
+                        Unit
+                      </span>
                       <Select onValueChange={field.onChange} defaultValue={field.value}>
-                        <SelectTrigger className="w-[120px]">
-                          <SelectValue placeholder="Select unit" />
+                        <SelectTrigger className="w-[120px]" aria-label="Term unit">
+                          <SelectValue placeholder="Unit" />
                         </SelectTrigger>
                         <SelectContent>
                           <SelectItem value="days">Days</SelectItem>
@@ -265,73 +242,167 @@ export default function RequestLoanPage() {
                           <SelectItem value="years">Years</SelectItem>
                         </SelectContent>
                       </Select>
-                    )}
-                  />
-                </div>
+                    </div>
+                  )}
+                />
+              </div>
 
-                {/* Collateral */}
-                <FormField
-                  control={form.control}
-                  name="collateral"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>
-                        Collateral (Optional): ${field.value?.toLocaleString()}
-                      </FormLabel>
-                      <FormControl>
+              <FormField
+                control={form.control}
+                name="collateral"
+                render={({ field }) => (
+                  <FormItem>
+                    <div className="flex items-baseline justify-between gap-2">
+                      <FormLabel>Collateral</FormLabel>
+                      <span className="text-sm tabular-nums">{formatDollars(field.value || 0)}</span>
+                    </div>
+                    <FormControl>
+                      {userProfile ? (
                         <Slider
+                          aria-label="Collateral"
                           value={[field.value || 0]}
                           onValueChange={(vals) => field.onChange(vals[0])}
                           min={0}
-                          max={userProfile?.balance || 0}
+                          max={balance}
                           step={50}
+                          className="py-2"
                         />
-                      </FormControl>
+                      ) : (
+                        <Skeleton className="my-2 h-5 w-full" />
+                      )}
+                    </FormControl>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <FormDescription>
-                        Staking collateral can improve your loan terms. You can stake up to ${ (userProfile?.balance || 0).toLocaleString()}.
+                        Up to {formatDollars(balance)} from your wallet. Limit: collateral × {multiplier} ={" "}
+                        <span className="text-foreground">{formatDollars(liveLimit)}</span>.
                       </FormDescription>
-                      <FormMessage />
-                    </FormItem>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={!userProfile}
+                        onClick={() =>
+                          form.setValue(
+                            "collateral",
+                            Math.min(balance, Math.ceil(Number(watched.amount || 0) / multiplier / 50) * 50),
+                            { shouldDirty: true }
+                          )
+                        }
+                      >
+                        Cover this amount
+                      </Button>
+                    </div>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+
+              <div className="flex items-center justify-between gap-2 rounded-lg border bg-white/[0.02] px-3 py-2.5 text-sm">
+                <span className="text-muted-foreground">Your verification tier</span>
+                <span className="flex items-center gap-2">
+                  <TierBadge tier={tier} />
+                  {tier < 3 && (
+                    <Link href="/profile/verify" className="text-sky-300 underline-offset-2 hover:underline">
+                      Raise it
+                    </Link>
                   )}
-                />
+                </span>
+              </div>
 
-                <Button type="submit" disabled={isCheckingTerms} className="w-full">
-                  {isCheckingTerms ? "Analyzing..." : "Check Terms"}
-                </Button>
-              </form>
-            </Form>
-          </CardContent>
-        </Card>
-
-        {/* Loan Terms */}
-        {terms && (
-          <Card>
-            <CardHeader>
-              <CardTitle>Your Loan Terms</CardTitle>
-              <CardDescription>
-                Based on your credit score of {terms.creditScore}.
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <p>
-                <strong>Interest Rate:</strong> {terms.interestRate}%
-              </p>
-              <p>
-                <strong>Total Repayment:</strong> ${terms.totalRepayment.toFixed(2)} (${(terms.totalRepayment / mtrcPrice).toLocaleString()} MTRC)
-              </p>
-              <p className="text-sm text-gray-500">
-                Your max loan cap is ${terms.maxLoanCap.toLocaleString()}.
-              </p>
-              <Button
-                onClick={() => handleFinalSubmit(terms)}
-                disabled={isSubmitting || form.getValues("amount") > terms.maxLoanCap}
-                className="w-full"
-              >
-                {isSubmitting ? "Submitting..." : "Confirm & Submit Request"}
+              <Button type="submit" disabled={isCheckingTerms} className="w-full" variant={terms && !termsStale ? "outline" : "default"}>
+                {isCheckingTerms && <Loader2 className="animate-spin" />}
+                {isCheckingTerms ? "Scoring…" : terms ? "Check terms again" : "Check terms"}
               </Button>
-            </CardContent>
-          </Card>
-        )}
+            </form>
+          </Form>
+        </SectionCard>
+
+        <SectionCard title="Your terms" description={terms ? "Review, then submit to the marketplace." : undefined}>
+          {isCheckingTerms ? (
+            <div className="space-y-3">
+              <Skeleton className="h-8 w-40" />
+              <Skeleton className="h-20 w-full" />
+              <Skeleton className="h-24 w-full" />
+            </div>
+          ) : !terms ? (
+            <EmptyState
+              icon={Calculator}
+              title="No terms yet"
+              description="Fill in the details and select Check terms to see your score, rate and total repayment."
+              className="h-full"
+            />
+          ) : (
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-center gap-2">
+                <RiskBadge score={terms.creditScore} />
+              </div>
+              <dl className="grid grid-cols-2 gap-4 rounded-lg border bg-white/[0.02] p-4 text-sm">
+                <div>
+                  <dt className="text-muted-foreground">Amount</dt>
+                  <dd className="mt-0.5 text-lg font-semibold tabular-nums">{formatDollars(terms.amount)}</dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">Interest rate</dt>
+                  <dd className="mt-0.5 text-lg font-semibold tabular-nums">{formatPercent(terms.interestRate)} APR</dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">Term</dt>
+                  <dd className="mt-0.5 tabular-nums">{formatMonths(terms.durationInMonths)}</dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">Total to repay</dt>
+                  <dd className="mt-0.5 tabular-nums">{formatCents(terms.totalRepaymentCents)}</dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">Collateral</dt>
+                  <dd className="mt-0.5 tabular-nums">{formatDollars(terms.collateral)}</dd>
+                </div>
+                <div>
+                  <dt className="text-muted-foreground">Your limit</dt>
+                  <dd className="mt-0.5 tabular-nums">{formatDollars(terms.maxLoanCap)}</dd>
+                </div>
+              </dl>
+
+              {terms.reasonCodes.length > 0 && (
+                <div>
+                  <p className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                    What drives this score
+                  </p>
+                  <ReasonCodeList reasons={terms.reasonCodes} limit={4} />
+                </div>
+              )}
+
+              {termsStale ? (
+                <p className="flex items-start gap-2 text-sm text-amber-200">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  You changed the details. Check terms again before submitting.
+                </p>
+              ) : overCap ? (
+                <p className="flex items-start gap-2 text-sm text-amber-200">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>
+                    {formatDollars(terms.amount)} is above your limit of {formatDollars(terms.maxLoanCap)}. Add
+                    collateral or{" "}
+                    <Link href="/profile/verify" className="underline underline-offset-2">
+                      raise your verification tier
+                    </Link>
+                    .
+                  </span>
+                </p>
+              ) : null}
+
+              <Button onClick={() => handleFinalSubmit(terms)} disabled={!canSubmit} className="w-full">
+                {isSubmitting && <Loader2 className="animate-spin" />}
+                {isSubmitting ? "Submitting…" : "Submit loan request"}
+              </Button>
+            </div>
+          )}
+          {actionError && (
+            <div className="mt-4">
+              <ErrorState message={actionError} />
+            </div>
+          )}
+        </SectionCard>
       </div>
     </div>
   );
