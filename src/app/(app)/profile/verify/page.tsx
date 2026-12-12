@@ -1,49 +1,66 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
-import { toast } from "sonner";
-import { ShieldCheck, Users, CheckCircle } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
 import { useSession } from "next-auth/react";
+import { toast } from "sonner";
+import { Check, CheckCircle2, Copy, FlaskConical, Loader2, ShieldCheck, Users } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
 import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
   DialogTrigger,
-  DialogFooter,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Skeleton } from "@/components/ui/skeleton";
+import { ErrorState, PageHeader, TierBadge, verificationTier } from "@/components/page-kit";
+import { fetchJson } from "@/lib/api-client";
+import { cn } from "@/lib/utils";
 
-// --- Reusable Modals ---
+const TIERS = [
+  { tier: 1 as const, title: "Tier 1", requirement: "No checks", limit: "Borrow up to 1× your collateral" },
+  { tier: 2 as const, title: "Tier 2", requirement: "Aadhaar check (simulated)", limit: "Borrow up to 2× your collateral" },
+  { tier: 3 as const, title: "Tier 3", requirement: "Aadhaar check + 2 vouches", limit: "Borrow up to 5× your collateral" },
+];
 
-const AnonAadhaarModal = ({ onVerify, isLoading }: { onVerify: () => void; isLoading: boolean }) => (
-  <Dialog>
-    <DialogTrigger asChild>
-      <Button disabled={isLoading}>Verify</Button>
-    </DialogTrigger>
-    <DialogContent>
-      <DialogHeader>
-        <DialogTitle>Anon Aadhaar Verification</DialogTitle>
-        <DialogDescription>
-          This is a simulation. In a real app, you’d scan a QR code to generate a zero-knowledge proof.
-        </DialogDescription>
-      </DialogHeader>
-      <div className="py-4 text-center text-sm">Simulating ZK proof generation…</div>
-      <DialogFooter>
-        <Button onClick={onVerify} disabled={isLoading}>
-          {isLoading ? "Verifying..." : "Confirm Verification"}
+function AnonAadhaarModal({ onVerify, isLoading }: { onVerify: () => void; isLoading: boolean }) {
+  return (
+    <Dialog>
+      <DialogTrigger asChild>
+        <Button size="sm" disabled={isLoading}>
+          {isLoading && <Loader2 className="animate-spin" />}
+          {isLoading ? "Recording…" : "Run simulated check"}
         </Button>
-      </DialogFooter>
-    </DialogContent>
-  </Dialog>
-);
+      </DialogTrigger>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Simulated Aadhaar check</DialogTitle>
+          <DialogDescription>
+            This is a simulation. A real integration would generate an Anon Aadhaar zero-knowledge proof from your
+            Aadhaar QR code. Here, confirming simply records the check as simulated on your account. No personal data
+            is collected.
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button onClick={onVerify} disabled={isLoading}>
+            {isLoading && <Loader2 className="animate-spin" />}
+            Record simulated check
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
 
-const SocialProofModal = ({ userId }: { userId: string | null | undefined }) => {
+function SocialProofModal({ userId }: { userId: string | null | undefined }) {
   const [vouchLink, setVouchLink] = useState("");
+  const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     if (typeof window !== "undefined" && userId) {
@@ -51,64 +68,115 @@ const SocialProofModal = ({ userId }: { userId: string | null | undefined }) => 
     }
   }, [userId]);
 
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(vouchLink);
+      setCopied(true);
+      toast.success("Link copied");
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      toast.error("Could not copy. Select the link and copy it manually.");
+    }
+  };
+
   return (
     <Dialog>
       <DialogTrigger asChild>
-        <Button>Get Vouched</Button>
+        <Button size="sm" variant="outline">
+          Get your vouch link
+        </Button>
       </DialogTrigger>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Get Vouched For</DialogTitle>
+          <DialogTitle>Ask two members to vouch for you</DialogTitle>
           <DialogDescription>
-            Share this unique link with two members of the Metric community. Once they vouch for you, this will be marked as complete.
+            Share this link with two other signed-in Metric users. When both have vouched, this step completes
+            automatically.
           </DialogDescription>
         </DialogHeader>
-        <div className="py-4">
-          <Label htmlFor="vouch-link">Your Vouch Link</Label>
-          <Input id="vouch-link" readOnly value={vouchLink} />
+        <div className="space-y-2">
+          <Label htmlFor="vouch-link">Your vouch link</Label>
+          <div className="flex gap-2">
+            <Input id="vouch-link" readOnly value={vouchLink} onFocus={(e) => e.currentTarget.select()} className="font-mono text-xs" />
+            <Button onClick={copy} variant="outline" aria-label="Copy vouch link">
+              {copied ? <Check /> : <Copy />}
+            </Button>
+          </div>
         </div>
-        <DialogFooter>
-          <Button
-            onClick={() => {
-              navigator.clipboard.writeText(vouchLink);
-              toast.success("Link copied to clipboard!");
-            }}
-          >
-            Copy Link
-          </Button>
-        </DialogFooter>
       </DialogContent>
     </Dialog>
   );
-};
+}
 
-// --- Main Page ---
+function StepCard({
+  icon: Icon,
+  title,
+  description,
+  done,
+  doneLabel,
+  action,
+  badge,
+}: {
+  icon: LucideIcon;
+  title: string;
+  description: string;
+  done: boolean;
+  doneLabel: string;
+  action: React.ReactNode;
+  badge?: React.ReactNode;
+}) {
+  return (
+    <Card className="flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex items-start gap-3">
+        <span
+          className={cn(
+            "grid h-9 w-9 shrink-0 place-items-center rounded-lg",
+            done ? "bg-emerald-400/15 text-emerald-300" : "bg-white/[0.05] text-muted-foreground"
+          )}
+        >
+          <Icon className="h-5 w-5" aria-hidden="true" />
+        </span>
+        <div>
+          <h2 className="flex flex-wrap items-center gap-2 font-semibold">
+            {title} {badge}
+          </h2>
+          <p className="mt-0.5 text-sm text-muted-foreground">{description}</p>
+        </div>
+      </div>
+      <div className="shrink-0 sm:pl-4">
+        {done ? (
+          <span className="inline-flex items-center gap-1.5 text-sm font-medium text-emerald-300">
+            <CheckCircle2 className="h-4 w-4" aria-hidden="true" /> {doneLabel}
+          </span>
+        ) : (
+          action
+        )}
+      </div>
+    </Card>
+  );
+}
 
 export default function VerificationPage() {
   const { data: session } = useSession();
-  const [verifications, setVerifications] = useState({
-    anonAadhaar: false,
-    socialProof: false,
-  });
+  const [verifications, setVerifications] = useState<{ anonAadhaar: boolean; socialProof: boolean } | null>(null);
   const [isLoading, setIsLoading] = useState<null | "anonAadhaar" | "socialProof">(null);
-  const [isFetchingStatus, setIsFetchingStatus] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   const fetchVerificationStatus = useCallback(async () => {
     if (!session) return;
-    setIsFetchingStatus(true);
     try {
-      const response = await fetch("/api/user/profile", { cache: "no-store" });
-      if (!response.ok) throw new Error("Could not fetch profile.");
-      const data = await response.json();
+      const data = await fetchJson<{ anonAadhaarVerified?: boolean; socialProofVerified?: boolean }>(
+        "/api/user/profile",
+        "Could not load your verification status.",
+        { cache: "no-store" }
+      );
       setVerifications({
         anonAadhaar: data.anonAadhaarVerified || false,
         socialProof: data.socialProofVerified || false,
       });
-    } catch (error) {
-      console.error("Failed to fetch verification status", error);
-      toast.error("Could not load verification status.");
-    } finally {
-      setIsFetchingStatus(false);
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not load your verification status.");
     }
   }, [session]);
 
@@ -116,7 +184,7 @@ export default function VerificationPage() {
     fetchVerificationStatus();
   }, [fetchVerificationStatus]);
 
-  // Refresh again whenever window regains focus (helps after vouch link clicked)
+  // Refresh when the window regains focus (for example after someone vouches).
   useEffect(() => {
     const onFocus = () => fetchVerificationStatus();
     window.addEventListener("focus", onFocus);
@@ -126,93 +194,91 @@ export default function VerificationPage() {
   const handleVerification = async (type: "anonAadhaar" | "socialProof") => {
     setIsLoading(type);
     try {
-      await new Promise((resolve) => setTimeout(resolve, 1200));
-      const response = await fetch("/api/user/update-verification", {
+      await fetchJson("/api/user/update-verification", "Verification failed on the server.", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ verificationType: type, value: true }),
       });
-      if (!response.ok) {
-        const body = await response.json().catch(() => null);
-        throw new Error(body?.error?.message ?? "Verification failed on the server.");
-      }
-
-      await fetchVerificationStatus(); // ✅ always refresh from DB
-      toast.success(
-        `${type === "anonAadhaar" ? "Anon Aadhaar (simulated)" : "Social Proof"} verification recorded.`
-      );
-    } catch (error: any) {
-      toast.error("Verification Error", { description: error.message });
+      await fetchVerificationStatus();
+      toast.success(type === "anonAadhaar" ? "Simulated Aadhaar check recorded" : "Social proof recorded");
+    } catch (e) {
+      toast.error("Verification failed", { description: e instanceof Error ? e.message : undefined });
     } finally {
       setIsLoading(null);
     }
   };
 
-  if (isFetchingStatus) {
-    return <div className="p-8">Loading verification status...</div>;
-  }
+  const tier = verifications
+    ? verificationTier({ anonAadhaarVerified: verifications.anonAadhaar, socialProofVerified: verifications.socialProof })
+    : null;
 
   return (
-    <div className="space-y-6">
-      <h1 className="text-3xl font-bold">Trust & Verification</h1>
-      <Card>
-        <CardHeader>
-          <CardTitle>Strengthen Your Profile</CardTitle>
-          <CardDescription>
-            Completing these steps will increase your Trust Score and unlock better loan terms.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          {/* Anon Aadhaar */}
-          <div className="flex items-center justify-between p-4 border rounded-lg">
-            <div className="flex items-center space-x-3">
-              <ShieldCheck
-                className={verifications.anonAadhaar ? "text-green-500" : "text-gray-400"}
-              />
-              <div>
-                <h3 className="font-semibold">Anon Aadhaar Verification</h3>
-                <p className="text-sm text-gray-500">
-                  Prove your unique identity without revealing your Aadhaar number.
-                </p>
+    <div className="mx-auto max-w-3xl space-y-6">
+      <PageHeader
+        title="Verification"
+        description="Verification raises a borrower's limit relative to collateral, and lenders see your tier next to every request."
+      />
+
+      {error && <ErrorState message={error} onRetry={fetchVerificationStatus} />}
+
+      <ol className="grid gap-3 sm:grid-cols-3" aria-label="Verification tiers">
+        {TIERS.map((t) => {
+          const current = tier === t.tier;
+          return (
+            <li
+              key={t.tier}
+              aria-current={current ? "step" : undefined}
+              className={cn(
+                "rounded-xl border p-4",
+                current ? "border-emerald-400/60 bg-emerald-400/[0.05]" : "bg-card"
+              )}
+            >
+              <div className="flex items-center justify-between">
+                <TierBadge tier={t.tier} />
+                {current && <span className="text-xs font-medium text-emerald-300">You are here</span>}
               </div>
-            </div>
-            {verifications.anonAadhaar ? (
-              <div className="flex items-center space-x-2 text-sm font-semibold text-green-600">
-                <CheckCircle />
-                <span>Completed</span>
-              </div>
-            ) : (
+              <p className="mt-3 text-sm font-medium">{t.requirement}</p>
+              <p className="mt-0.5 text-sm text-muted-foreground">{t.limit}</p>
+            </li>
+          );
+        })}
+      </ol>
+
+      {!verifications ? (
+        <div className="space-y-3">
+          <Skeleton className="h-24 w-full" />
+          <Skeleton className="h-24 w-full" />
+        </div>
+      ) : (
+        <div className="space-y-3">
+          <StepCard
+            icon={ShieldCheck}
+            title="Aadhaar identity check"
+            badge={
+              <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/30 bg-amber-400/10 px-2 py-0.5 text-xs font-medium text-amber-200">
+                <FlaskConical className="h-3 w-3" aria-hidden="true" /> Simulated
+              </span>
+            }
+            description="Stands in for an Anon Aadhaar zero-knowledge proof. No real KYC is performed."
+            done={verifications.anonAadhaar}
+            doneLabel="Recorded (simulated)"
+            action={
               <AnonAadhaarModal
                 onVerify={() => handleVerification("anonAadhaar")}
                 isLoading={isLoading === "anonAadhaar"}
               />
-            )}
-          </div>
-
-          {/* Social Proof */}
-          <div className="flex items-center justify-between p-4 border rounded-lg">
-            <div className="flex items-center space-x-3">
-              <Users
-                className={verifications.socialProof ? "text-green-500" : "text-gray-400"}
-              />
-              <div>
-                <h3 className="font-semibold">Peer-Based Social Proof</h3>
-                <p className="text-sm text-gray-500">
-                  Get vouched for by two existing members of the Metric community.
-                </p>
-              </div>
-            </div>
-            {verifications.socialProof ? (
-              <div className="flex items-center space-x-2 text-sm font-semibold text-green-600">
-                <CheckCircle />
-                <span>Completed</span>
-              </div>
-            ) : (
-              <SocialProofModal userId={session?.user?.id} />
-            )}
-          </div>
-        </CardContent>
-      </Card>
+            }
+          />
+          <StepCard
+            icon={Users}
+            title="Social proof"
+            description="Two existing members vouch for you using your personal link."
+            done={verifications.socialProof}
+            doneLabel="Complete"
+            action={<SocialProofModal userId={session?.user?.id} />}
+          />
+        </div>
+      )}
     </div>
   );
 }
