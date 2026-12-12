@@ -1,98 +1,242 @@
-import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
-import Link from "next/link";
+import { ArrowUpRight, BookOpen, Check, Github, KeyRound, Landmark, Scale, Sigma, Wallet } from "lucide-react";
+import HeroCta from "@/components/HeroCta";
+import { DESIGN_DOC_URL, GITHUB_URL } from "@/lib/links";
+import { buttonVariants } from "@/components/ui/button";
+import { formatCents } from "@/lib/money";
+import { cn } from "@/lib/utils";
+
+const EXAMPLE_PRINCIPAL_CENTS = 500_000;
+
+const EXAMPLE_POSTINGS = [
+  { account: "lender_wallet:ravi", side: "Debit" },
+  { account: "borrower_wallet:asha", side: "Credit" },
+  { account: "loan_principal:6f1c", side: "Debit" },
+  { account: "borrower_principal_due:6f1c", side: "Credit" },
+] as const;
+
+const EXAMPLE_REASONS = [
+  { sign: "+", text: "No prior defaults on the platform", tone: "text-emerald-300" },
+  { sign: "+", text: "Collateral covers a meaningful share of the principal", tone: "text-emerald-300" },
+  { sign: "−", text: "Few loans repaid in full so far", tone: "text-amber-300" },
+];
+
+function ExternalLink({
+  href,
+  children,
+  className,
+}: {
+  href: string;
+  children: React.ReactNode;
+  className?: string;
+}) {
+  return (
+    <a href={href} target="_blank" rel="noreferrer" className={className}>
+      {children}
+    </a>
+  );
+}
+
+function LedgerExample() {
+  const amount = formatCents(EXAMPLE_PRINCIPAL_CENTS);
+  return (
+    <figure className="rounded-xl border bg-card/80 shadow-2xl shadow-black/40">
+      <div className="flex items-center justify-between border-b px-4 py-3">
+        <p className="font-mono text-xs text-muted-foreground">journal · LOAN_FUNDING</p>
+        <span className="rounded-full border border-emerald-400/30 bg-emerald-400/10 px-2 py-0.5 text-xs text-emerald-200">
+          balanced
+        </span>
+      </div>
+      <table className="w-full table-fixed text-sm">
+        <caption className="sr-only">Example ledger postings for funding a {amount} loan</caption>
+        <thead>
+          <tr className="text-left text-xs uppercase tracking-wide text-muted-foreground">
+            <th scope="col" className="px-4 pb-1 pt-3 font-medium">Account</th>
+            <th scope="col" className="w-12 pb-1 pt-3 font-medium">Side</th>
+            <th scope="col" className="w-28 px-4 pb-1 pt-3 text-right font-medium">Amount</th>
+          </tr>
+        </thead>
+        <tbody className="font-mono text-[0.8rem]">
+          {EXAMPLE_POSTINGS.map((p) => (
+            <tr key={p.account} className="border-t border-white/[0.04]">
+              <td className="break-all px-4 py-2 text-foreground/90">{p.account}</td>
+              <td className={cn("py-2", p.side === "Debit" ? "text-sky-300" : "text-emerald-300")}>
+                {p.side === "Debit" ? "Dr" : "Cr"}
+              </td>
+              <td className="px-4 py-2 text-right tabular-nums">{amount}</td>
+            </tr>
+          ))}
+        </tbody>
+        <tfoot>
+          <tr className="border-t text-xs text-muted-foreground">
+            <td colSpan={3} className="px-4 py-2.5">
+              Debits {formatCents(EXAMPLE_PRINCIPAL_CENTS * 2)} = Credits {formatCents(EXAMPLE_PRINCIPAL_CENTS * 2)}
+            </td>
+          </tr>
+        </tfoot>
+      </table>
+      <div className="border-t px-4 py-4">
+        <div className="flex items-baseline justify-between">
+          <p className="text-xs uppercase tracking-wide text-muted-foreground">Credit score</p>
+          <p className="text-xs text-muted-foreground">300–850</p>
+        </div>
+        <div className="mt-1 flex items-baseline gap-2">
+          <p className="text-3xl font-semibold tabular-nums">712</p>
+          <span className="rounded-full border border-amber-400/30 bg-amber-400/10 px-2 py-0.5 text-xs text-amber-200">
+            Medium risk · 10% APR
+          </span>
+        </div>
+        <ul className="mt-3 space-y-1.5 text-sm">
+          {EXAMPLE_REASONS.map((r) => (
+            <li key={r.text} className="flex gap-2">
+              <span aria-hidden="true" className={cn("w-3 font-mono", r.tone)}>
+                {r.sign}
+              </span>
+              <span className="text-foreground/80">{r.text}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+      <figcaption className="border-t px-4 py-2 text-xs text-muted-foreground">
+        Illustrative example of what the app records and shows.
+      </figcaption>
+    </figure>
+  );
+}
+
+const ENGINEERING = [
+  {
+    icon: Scale,
+    title: "Double-entry ledger",
+    body: "Funding, repayment, default and insurance payouts each write one journal whose debits equal its credits, inside a MongoDB transaction. Amounts are integer cents; interest uses integer basis points.",
+  },
+  {
+    icon: KeyRound,
+    title: "Idempotent money operations",
+    body: "Money-moving endpoints accept an Idempotency-Key. A retry returns the stored response instead of moving money twice; reusing a key with a different body is rejected with 409.",
+  },
+  {
+    icon: Sigma,
+    title: "Explainable credit score",
+    body: "A calibrated logistic regression maps eight features to a 300–850 score, with reason codes showing which factors raised or lowered it. Trained on synthetic data: 78.6% holdout accuracy, ROC-AUC 0.72.",
+  },
+];
+
+const LIMITATIONS = [
+  "The risk model is trained on 5,000 synthetic borrowers, not real loan data.",
+  "Aadhaar verification is a labelled simulation. There is no real KYC.",
+  "Balances are demo money. Nothing is paid out or charged.",
+];
 
 export default function HomePage() {
   return (
-    <div className="flex flex-col items-stretch">
-      {/* Hero */}
-      <section className="relative min-h-[92vh] flex items-center overflow-hidden">
-        <div className="absolute inset-0 bg-[radial-gradient(1200px_600px_at_80%_50%,#111827_0%,#000000_60%)]" />
-        <div className="absolute inset-0 opacity-[0.06]" style={{backgroundImage:"url('/window.svg')", backgroundRepeat:'no-repeat', backgroundPosition:'center right'}} />
-        <div className="pointer-events-none absolute inset-0 [background-image:radial-gradient(circle_at_20%_10%,rgba(16,185,129,.20),transparent_40%),radial-gradient(circle_at_80%_60%,rgba(99,102,241,.18),transparent_45%)]" />
+    <div className="relative overflow-hidden">
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 top-0 h-[640px] [background-image:radial-gradient(700px_380px_at_15%_0%,rgba(52,211,153,.12),transparent_60%),radial-gradient(600px_380px_at_90%_20%,rgba(99,102,241,.10),transparent_60%)]"
+      />
 
-        <div className="relative z-10 max-w-7xl mx-auto px-4 w-full">
-          <div className="max-w-3xl pt-28">
-            <div className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/5 px-3 py-1 text-sm text-white/80">
-              <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-              Powered by MTRC on Sepolia Testnet
+      {/* Hero: what it is, who it is for, and how to try it. */}
+      <section className="relative mx-auto grid max-w-6xl items-center gap-10 px-4 pb-16 pt-10 sm:px-6 lg:min-h-[calc(100vh-4rem)] lg:grid-cols-[1.1fr_0.9fr] lg:gap-12 lg:py-12">
+        <div>
+          <p className="inline-flex items-center gap-2 rounded-full border bg-white/[0.03] px-3 py-1 text-xs text-muted-foreground">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+            Portfolio project · demo money only
+          </p>
+          <h1 className="mt-5 text-4xl font-semibold leading-[1.1] tracking-tight sm:text-5xl">
+            Peer-to-peer lending on a double-entry ledger.
+          </h1>
+          <p className="mt-5 max-w-xl text-base leading-relaxed text-muted-foreground sm:text-lg">
+            Metric connects borrowers and lenders. Every transfer is a balanced ledger journal, every money-moving
+            request is idempotent, and every borrower gets an explainable 300–850 credit score.
+          </p>
+
+          <dl className="mt-7 grid gap-3 sm:grid-cols-2">
+            <div className="rounded-lg border bg-white/[0.02] p-4">
+              <dt className="flex items-center gap-2 text-sm font-medium">
+                <Landmark className="h-4 w-4 text-emerald-300" aria-hidden="true" /> For borrowers
+              </dt>
+              <dd className="mt-1 text-sm text-muted-foreground">
+                Request a loan, see your score, rate and total due before you submit, then repay in full or in part.
+              </dd>
             </div>
-            <h1 className="mt-6 font-[var(--font-display)] text-5xl sm:text-7xl leading-tight tracking-tight">
-              Smarter credit for the verified individual.
-            </h1>
-            <p className="mt-6 text-lg text-white/70 max-w-2xl">
-              Metric is a private credit network where your identity and reputation unlock borrowing power. Backed by community insurance and radical transparency.
-            </p>
-            <div className="mt-10 flex flex-wrap gap-4">
-              <Link href="/dashboard">
-                <Button size="lg" className="bg-white text-black hover:bg-white/90">Get started</Button>
-              </Link>
-              <Link href="#learn">
-                <Button size="lg" variant="outline" className="border-white/20 text-white hover:bg-white/10">Learn more</Button>
-              </Link>
+            <div className="rounded-lg border bg-white/[0.02] p-4">
+              <dt className="flex items-center gap-2 text-sm font-medium">
+                <Wallet className="h-4 w-4 text-sky-300" aria-hidden="true" /> For lenders
+              </dt>
+              <dd className="mt-1 text-sm text-muted-foreground">
+                Browse open requests by score, rate and verification tier, fund them, and track expected interest.
+              </dd>
             </div>
+          </dl>
+
+          <div className="mt-8 flex flex-col gap-3 sm:flex-row sm:items-center">
+            <HeroCta />
+            <ExternalLink href={DESIGN_DOC_URL} className={buttonVariants({ variant: "outline", size: "lg" })}>
+              <BookOpen /> Read the design doc
+            </ExternalLink>
+            <ExternalLink
+              href={GITHUB_URL}
+              className={cn(buttonVariants({ variant: "ghost", size: "lg" }), "text-muted-foreground")}
+            >
+              <Github /> Source on GitHub
+            </ExternalLink>
           </div>
+          <p className="mt-4 text-sm text-muted-foreground">
+            New accounts get a one-time {formatCents(1_000_000)} demo balance. You choose borrower, lender or both after
+            signing in.
+          </p>
         </div>
+
+        <LedgerExample />
       </section>
 
-      {/* Comparison Section */}
-      <section className="relative border-t border-white/10">
-        <div className="absolute inset-0 pointer-events-none [background-image:radial-gradient(400px_200px_at_20%_20%,rgba(16,185,129,.06),transparent),radial-gradient(500px_240px_at_80%_80%,rgba(99,102,241,.06),transparent)]" />
-        <div className="relative max-w-7xl mx-auto px-4 py-20">
-          <h2 className="font-[var(--font-display)] text-3xl sm:text-5xl text-center mb-12">An ecosystem built on trust.</h2>
-          <div className="grid md:grid-cols-2 gap-6">
-            {[
-              {
-                title: 'For Borrowers',
-                items: ['Unlock higher loans with identity verification','Build your on-chain credit score','Access instant, transparent financing','Operate with our native MTRC token'],
-                cta: { href: '/dashboard', label: 'Start Borrowing' }
-              },
-              {
-                title: 'For Lenders',
-                items: ['Fund loans backed by collateral and identity','Earn yield with community-insured protection','View transparent borrower risk profiles','Automated repayments & alerts'],
-                cta: { href: '/lender-dashboard', label: 'Start Lending' }
-              }
-            ].map((col) => (
-              <div key={col.title} className="group rounded-2xl border border-white/10 bg-white/[0.02] p-8 transition-transform duration-300 hover:-translate-y-1">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xl sm:text-2xl capitalize">{col.title}</h3>
-                </div>
-                <ul className="mt-6 space-y-3 text-white/80">
-                  {col.items.map((i) => (
-                    <li key={i} className="flex gap-3">
-                      <span className="mt-1 h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                      <span>{i}</span>
-                    </li>
-                  ))}
-                </ul>
-                <div className="mt-8">
-                  <Link href={col.cta.href}>
-                    <Button variant="outline" className="border-white/20 text-white hover:bg-white/10">
-                      {col.cta.label}
-                    </Button>
-                  </Link>
-                </div>
+      {/* Under the hood */}
+      <section aria-labelledby="engineering" className="relative border-t">
+        <div className="mx-auto max-w-6xl px-4 py-16 sm:px-6">
+          <h2 id="engineering" className="text-2xl font-semibold tracking-tight">
+            What is under the hood
+          </h2>
+          <p className="mt-2 max-w-2xl text-muted-foreground">
+            The design doc covers each of these in detail: transaction boundaries, posting rules, the idempotency
+            contract, and how the model was trained and evaluated.
+          </p>
+          <div className="mt-8 grid gap-4 md:grid-cols-3">
+            {ENGINEERING.map(({ icon: Icon, title, body }) => (
+              <div key={title} className="rounded-xl border bg-card p-6">
+                <Icon className="h-5 w-5 text-emerald-300" aria-hidden="true" />
+                <h3 className="mt-4 font-semibold">{title}</h3>
+                <p className="mt-2 text-sm leading-relaxed text-muted-foreground">{body}</p>
               </div>
             ))}
           </div>
-        </div>
-      </section>
-      
-      {/* Final CTA */}
-      <section className="relative overflow-hidden border-t border-white/10">
-        <div className="absolute inset-0 bg-[conic-gradient(from_180deg_at_50%_120%,rgba(16,185,129,0.12),rgba(99,102,241,0.10),transparent)]" />
-        <div className="relative max-w-7xl mx-auto px-4 py-20 text-center">
-          <h3 className="font-[var(--font-display)] text-4xl sm:text-5xl">Join the future of fair credit.</h3>
-          <p className="mt-4 text-white/70 max-w-2xl mx-auto">
-            Become an early member of a more secure, transparent, and community-driven financial ecosystem.
-          </p>
-          <div className="mt-10 flex justify-center">
-            <Link href="/select-role">
-              <Button size="lg" className="bg-white text-black hover:bg-white/90">Request Access</Button>
-            </Link>
+
+          <div className="mt-6 rounded-xl border bg-card p-6">
+            <h3 className="font-semibold">Limitations, stated plainly</h3>
+            <ul className="mt-3 grid gap-2 text-sm text-muted-foreground md:grid-cols-3">
+              {LIMITATIONS.map((item) => (
+                <li key={item} className="flex gap-2">
+                  <Check className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  {item}
+                </li>
+              ))}
+            </ul>
           </div>
         </div>
       </section>
+
+      <footer className="border-t">
+        <div className="mx-auto flex max-w-6xl flex-col gap-3 px-4 py-8 text-sm text-muted-foreground sm:flex-row sm:items-center sm:justify-between sm:px-6">
+          <p>Metric · Next.js, MongoDB, NextAuth</p>
+          <div className="flex gap-5">
+            <ExternalLink href={GITHUB_URL} className="inline-flex items-center gap-1 hover:text-foreground">
+              GitHub <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </ExternalLink>
+            <ExternalLink href={DESIGN_DOC_URL} className="inline-flex items-center gap-1 hover:text-foreground">
+              Design doc <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </ExternalLink>
+          </div>
+        </div>
+      </footer>
     </div>
   );
 }
