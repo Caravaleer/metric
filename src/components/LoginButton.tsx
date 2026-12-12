@@ -1,116 +1,43 @@
-'use client';
+"use client";
 
-import { useSession, signIn, signOut } from "next-auth/react";
-import { SiweMessage } from "siwe";
-import { BrowserProvider } from "ethers";
-import { useState, useRef } from "react";
+import { signIn } from "next-auth/react";
+import { useState } from "react";
+import { Loader2 } from "lucide-react";
+import { Button, type ButtonProps } from "@/components/ui/button";
 
-export default function LoginButton() {
-  const { data: session } = useSession();
-  const [isLoading, setIsLoading] = useState(false);
-  const isConnecting = useRef(false);
-
-  const handleWalletSignIn = async () => {
-  if (isConnecting.current) return; // lock
-  isConnecting.current = true;
-  setIsLoading(true);
-
-  try {
-    if (!window.ethereum) {
-      alert("MetaMask not found. Please install it.");
-      return;
-    }
-
-    const provider = new BrowserProvider(window.ethereum);
-
-    // 1. Try to read existing accounts
-    let accounts = await provider.send("eth_accounts", []);
-
-    // 2. If no accounts, then request access
-    if (!accounts || accounts.length === 0) {
-      try {
-        accounts = await provider.send("eth_requestAccounts", []);
-      } catch (err: any) {
-        if (err.code === -32002) {
-          // 🔑 The MetaMask "already processing" case
-          alert("A MetaMask request is already open. Please check your MetaMask popup.");
-          return; // stop here — don't retry
-        }
-        throw err;
-      }
-    }
-
-    if (!accounts || accounts.length === 0) {
-      alert("No Ethereum account found.");
-      return;
-    }
-
-    const signer = await provider.getSigner();
-    const address = await signer.getAddress();
-    const { chainId } = await provider.getNetwork();
-
-    const message = new SiweMessage({
-      domain: window.location.host,
-      address,
-      statement: "Sign in with Ethereum to the app.",
-      uri: window.location.origin,
-      version: "1",
-      chainId: Number(chainId),
-      nonce: new Date().getTime().toString(),
-    });
-
-    const signature = await signer.signMessage(message.prepareMessage());
-
-    await signIn("credentials", {
-      message: JSON.stringify(message),
-      signature,
-      redirect: true,
-    });
-
-  } catch (error: any) {
-    if (error.code !== 4001 && error.code !== -32002) {
-      console.error("Authentication error:", error);
-      alert("Error signing in. Check the console for details.");
-    }
-  } finally {
-    isConnecting.current = false;
-    setIsLoading(false);
-  }
-};
-
-
-  if (session) {
-    return (
-      <div className="text-center">
-        <p>Signed in as {session.user?.email || session.user?.id}</p>
-        <button 
-          onClick={() => signOut()} 
-          className="mt-2 px-4 py-2 bg-red-500 text-white rounded-md hover:bg-red-600"
-        >
-          Sign out
-        </button>
-      </div>
-    );
-  }
-
+function GoogleMark() {
   return (
-    <div className="text-center">
-      <p className="mb-4">Not signed in</p>
-      <div className="flex flex-col space-y-2 w-60 mx-auto">
-        <button 
-          onClick={() => signIn("google")}
-          className="px-4 py-2 bg-blue-500 text-white rounded-md hover:bg-blue-600"
-        >
-          Sign in with Google
-        </button>
-        <button 
-          onClick={handleWalletSignIn}
-          disabled={isLoading}
-          className="px-4 py-2 bg-gray-700 text-white rounded-md hover:bg-gray-800 disabled:opacity-50"
-        >
-          {isLoading ? "Connecting..." : "Sign in with Wallet"}
-        </button>
-      </div>
-    </div>
+    <svg viewBox="0 0 48 48" aria-hidden="true" className="h-4 w-4">
+      <path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z" />
+      <path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z" />
+      <path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z" />
+      <path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z" />
+    </svg>
+  );
+}
+
+/**
+ * Starts Google sign-in directly, skipping NextAuth's provider-picker page.
+ * The default callback is /select-role: new users see onboarding there, and
+ * the middleware forwards users who already have a role to their dashboard.
+ */
+export default function LoginButton({
+  label = "Sign in with Google",
+  callbackUrl = "/select-role",
+  ...props
+}: { label?: string; callbackUrl?: string } & Omit<ButtonProps, "onClick">) {
+  const [pending, setPending] = useState(false);
+  return (
+    <Button
+      {...props}
+      disabled={pending || props.disabled}
+      onClick={() => {
+        setPending(true);
+        signIn("google", { callbackUrl }).catch(() => setPending(false));
+      }}
+    >
+      {pending ? <Loader2 className="animate-spin" /> : <GoogleMark />}
+      {label}
+    </Button>
   );
 }
