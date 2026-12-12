@@ -24,6 +24,24 @@ export function readApiErrorMessage(body: unknown, fallback: string): string {
 }
 
 /**
+ * Fetches JSON and throws an `Error` carrying the API's `error.message` (or
+ * `fallback`) when the response is not OK, so pages can show it as-is.
+ */
+export async function fetchJson<T>(input: string, fallback: string, init?: RequestInit): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(input, init);
+  } catch {
+    throw new Error("Could not reach the server. Check your connection and try again.");
+  }
+  const body: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new Error(readApiErrorMessage(body, fallback));
+  }
+  return body as T;
+}
+
+/**
  * A fresh key for the `Idempotency-Key` header. Generate one per user action
  * and reuse it if the same action is retried.
  */

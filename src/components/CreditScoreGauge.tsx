@@ -1,67 +1,73 @@
-// src/components/CreditScoreGauge.tsx
 "use client";
 
-import { motion } from "framer-motion";
+import { motion, useReducedMotion } from "framer-motion";
+import { riskBand } from "@/components/page-kit";
 
 interface CreditScoreGaugeProps {
   score: number;
+  size?: number;
 }
 
 const RADIUS = 80;
 const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
+/** The gauge is a 270° arc open at the bottom. */
+const ARC = CIRCUMFERENCE * 0.75;
 const MIN_SCORE = 300;
 const MAX_SCORE = 850;
 
-export default function CreditScoreGauge({ score }: CreditScoreGaugeProps) {
-  // Normalize the score to a 0-1 range based on the min/max possible scores
-  const scoreProgress = (Math.max(0, score - MIN_SCORE)) / (MAX_SCORE - MIN_SCORE);
-  const strokeDashoffset = CIRCUMFERENCE * (1 - scoreProgress);
+function colorFor(score: number): string {
+  if (score >= 750) return "#34d399"; // emerald-400
+  if (score >= 600) return "#fbbf24"; // amber-400
+  return "#f87171"; // red-400
+}
 
-  const getColor = () => {
-    if (score >= 750) return "#22c55e"; // green-500
-    if (score >= 600) return "#facc15"; // yellow-400
-    return "#ef4444"; // red-500
-  };
-  const color = getColor();
+export default function CreditScoreGauge({ score, size = 200 }: CreditScoreGaugeProps) {
+  const reduceMotion = useReducedMotion();
+  const clamped = Math.min(MAX_SCORE, Math.max(MIN_SCORE, score));
+  const progress = (clamped - MIN_SCORE) / (MAX_SCORE - MIN_SCORE);
+  const dashOffset = ARC * (1 - progress);
+  const color = colorFor(score);
+  const band = riskBand(score);
 
   return (
-    <div className="relative flex items-center justify-center">
-      <svg width="200" height="200" viewBox="0 0 200 200" className="-rotate-90">
-        {/* Background Circle */}
+    <div
+      role="img"
+      aria-label={`Credit score ${Math.round(score)} out of ${MAX_SCORE}, ${band.label.toLowerCase()}`}
+      className="relative flex items-center justify-center"
+      style={{ width: size, height: size }}
+    >
+      <svg width={size} height={size} viewBox="0 0 200 200" className="rotate-[135deg]" aria-hidden="true">
         <circle
           cx="100"
           cy="100"
           r={RADIUS}
-          stroke="#e5e7eb" // gray-200
-          strokeWidth="15"
+          stroke="rgba(255,255,255,0.08)"
+          strokeWidth="14"
           fill="transparent"
+          strokeLinecap="round"
+          strokeDasharray={`${ARC} ${CIRCUMFERENCE}`}
         />
-        {/* Progress Circle */}
         <motion.circle
           cx="100"
           cy="100"
           r={RADIUS}
           stroke={color}
-          strokeWidth="15"
+          strokeWidth="14"
           fill="transparent"
           strokeLinecap="round"
-          strokeDasharray={CIRCUMFERENCE}
-          initial={{ strokeDashoffset: CIRCUMFERENCE }}
-          animate={{ strokeDashoffset }}
-          transition={{ duration: 1.5, ease: "easeOut" }}
+          strokeDasharray={`${ARC} ${CIRCUMFERENCE}`}
+          initial={{ strokeDashoffset: reduceMotion ? dashOffset : ARC }}
+          animate={{ strokeDashoffset: dashOffset }}
+          transition={{ duration: reduceMotion ? 0 : 1.2, ease: "easeOut" }}
         />
       </svg>
-      <div className="absolute flex flex-col items-center">
-        <motion.span
-          className="text-5xl font-bold"
-          style={{ color }}
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ duration: 0.5 }}
-        >
+      <div className="absolute flex flex-col items-center" aria-hidden="true">
+        <span className="text-5xl font-semibold tabular-nums tracking-tight" style={{ color }}>
           {Math.round(score)}
-        </motion.span>
-        <p className="text-sm text-gray-500">Credit Score</p>
+        </span>
+        <span className="mt-1 text-xs text-muted-foreground">
+          {MIN_SCORE}–{MAX_SCORE}
+        </span>
       </div>
     </div>
   );
