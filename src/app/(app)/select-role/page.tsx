@@ -1,104 +1,179 @@
-// src/app/(app)/select-role/page.tsx
 "use client";
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { useSession } from "next-auth/react"; // Import useSession
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
+import { useSession } from "next-auth/react";
 import { toast } from "sonner";
-import { Briefcase, Landmark, Users } from "lucide-react";
-import { readApiErrorMessage } from "@/lib/api-client";
+import { Check, Info, Landmark, Loader2, Users, Wallet } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { ErrorState } from "@/components/page-kit";
+import { fetchJson } from "@/lib/api-client";
+import { formatCents } from "@/lib/money";
+import { cn } from "@/lib/utils";
+
+type Role = "borrower" | "lender" | "both";
+
+const DEMO_BALANCE = formatCents(1_000_000);
+const POOL_SEED = formatCents(2_500);
+
+const ROLES: { value: Role; title: string; icon: LucideIcon; summary: string; points: string[] }[] = [
+  {
+    value: "borrower",
+    title: "Borrower",
+    icon: Landmark,
+    summary: "Request loans and repay them.",
+    points: [
+      "Get a 300–850 credit score with the reasons behind it",
+      "See your rate and total due before you submit",
+      "Stake collateral to raise your borrowing limit",
+    ],
+  },
+  {
+    value: "lender",
+    title: "Lender",
+    icon: Wallet,
+    summary: "Fund other people's loan requests.",
+    points: [
+      "Browse open requests by score, rate and tier",
+      "Fund a request from your demo balance",
+      "Earn simple interest as borrowers repay",
+    ],
+  },
+  {
+    value: "both",
+    title: "Both",
+    icon: Users,
+    summary: "Try both sides of the marketplace.",
+    points: [
+      "Everything a borrower and a lender can do",
+      "You cannot fund your own requests",
+      "Best for exploring the whole demo",
+    ],
+  },
+];
 
 export default function SelectRolePage() {
   const router = useRouter();
-  const { update } = useSession(); // Get the update function from the session hook
-  const [selectedRole, setSelectedRole] = useState<string | null>(null);
+  const { data: session, update } = useSession();
+  const [selectedRole, setSelectedRole] = useState<Role | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const firstName = session?.user?.name?.split(" ")[0];
 
   const handleRoleSelection = async () => {
-    if (!selectedRole) {
-      toast.error("Please select a role to continue.");
-      return;
-    }
+    if (!selectedRole) return;
     setIsSubmitting(true);
+    setError(null);
     try {
-      const response = await fetch('/api/user/set-role', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+      await fetchJson("/api/user/set-role", "Could not save your role. Please try again.", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ role: selectedRole }),
       });
 
-      if (!response.ok) {
-        const data = await response.json();
-        throw new Error(readApiErrorMessage(data, "Failed to set role."));
-      }
-      
-      // Manually trigger a session update to fetch the new role
+      // Refresh the session token so the new role is visible to the middleware.
       await update({ role: selectedRole });
 
-      toast.success("Welcome to Metric!", {
-        description: "Your role has been set and your insurance contribution has been made.",
+      toast.success("You're all set", {
+        description: `${DEMO_BALANCE} in demo funds is now in your wallet.`,
       });
-
-      if (selectedRole === 'lender') {
-        router.push('/lender-dashboard');
-      } else {
-        router.push('/dashboard');
-      }
-
-    } catch (error: any)
-    {
-      toast.error("Error", { description: error.message });
-    } finally {
+      router.push(selectedRole === "lender" ? "/lender-dashboard" : "/dashboard");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not save your role. Please try again.");
       setIsSubmitting(false);
     }
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center relative p-4">
-       <div className="pointer-events-none absolute inset-0 [background-image:radial-gradient(600px_260px_at_10%_10%,rgba(16,185,129,.08),transparent_40%),radial-gradient(700px_300px_at_90%_80%,rgba(99,102,241,.06),transparent_45%)]" />
-      <Card className="w-full max-w-lg border-white/10 bg-white/[0.02] z-10">
-        <CardHeader className="items-center text-center">
-          <CardTitle className="text-2xl">Welcome to Metric</CardTitle>
-          <CardDescription className="text-white/60">To get started, please select your primary role on the platform.</CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-6">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <Button 
-              variant={selectedRole === 'borrower' ? 'default' : 'outline'}
-              onClick={() => setSelectedRole('borrower')}
-              className="w-full h-24 flex-col gap-2 border-white/10 text-white hover:bg-white/10"
-            >
-              <Landmark/>
-              Borrower
-            </Button>
-            <Button 
-              variant={selectedRole === 'lender' ? 'default' : 'outline'}
-              onClick={() => setSelectedRole('lender')}
-              className="w-full h-24 flex-col gap-2 border-white/10 text-white hover:bg-white/10"
-            >
-              <Briefcase/>
-              Lender
-            </Button>
-            <Button 
-              variant={selectedRole === 'both' ? 'default' : 'outline'}
-              onClick={() => setSelectedRole('both')}
-              className="w-full h-24 flex-col gap-2 border-white/10 text-white hover:bg-white/10"
-            >
-              <Users />
-              Both
-            </Button>
-          </div>
-          <Button 
-            onClick={handleRoleSelection} 
-            className="w-full bg-white text-black hover:bg-white/90"
-            disabled={!selectedRole || isSubmitting}
-          >
-            {isSubmitting ? "Saving..." : "Continue"}
-          </Button>
-        </CardContent>
-      </Card>
+    <div className="mx-auto max-w-4xl">
+      <p className="text-sm font-medium text-emerald-300">Account setup</p>
+      <h1 className="mt-2 text-2xl font-semibold tracking-tight sm:text-3xl">
+        {firstName ? `Welcome, ${firstName}. ` : "Welcome. "}How do you want to use Metric?
+      </h1>
+      <p className="mt-2 max-w-2xl text-muted-foreground">
+        Pick a role to open the matching dashboard. You can change it later from your profile.
+      </p>
+
+      <div className="mt-6 flex items-start gap-3 rounded-xl border bg-card p-4 text-sm sm:p-5">
+        <Info className="mt-0.5 h-4 w-4 shrink-0 text-sky-300" aria-hidden="true" />
+        <div className="space-y-1 text-muted-foreground">
+          <p className="font-medium text-foreground">About the demo balance</p>
+          <p>
+            When you continue, your wallet is credited once with <strong className="text-foreground">{DEMO_BALANCE}</strong>{" "}
+            in demo funds, recorded as a ledger journal like every other money movement. Metric also adds a{" "}
+            {POOL_SEED} platform-funded contribution to the shared insurance pool. It is not real money and cannot be
+            withdrawn.
+          </p>
+        </div>
+      </div>
+
+      <fieldset className="mt-6">
+        <legend className="sr-only">Choose a role</legend>
+        <div className="grid gap-4 md:grid-cols-3">
+          {ROLES.map(({ value, title, icon: Icon, summary, points }) => {
+            const selected = selectedRole === value;
+            return (
+              <label
+                key={value}
+                className={cn(
+                  "relative flex cursor-pointer flex-col rounded-xl border bg-card p-5 transition-colors",
+                  "has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring",
+                  selected ? "border-emerald-400/70 bg-emerald-400/[0.04]" : "hover:border-white/20"
+                )}
+              >
+                <input
+                  type="radio"
+                  name="role"
+                  value={value}
+                  checked={selected}
+                  onChange={() => setSelectedRole(value)}
+                  className="sr-only"
+                />
+                <div className="flex items-center justify-between">
+                  <span className="grid h-9 w-9 place-items-center rounded-lg bg-white/[0.05]">
+                    <Icon className="h-5 w-5" aria-hidden="true" />
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "grid h-5 w-5 place-items-center rounded-full border",
+                      selected ? "border-emerald-400 bg-emerald-400 text-black" : "border-white/25"
+                    )}
+                  >
+                    {selected && <Check className="h-3.5 w-3.5" strokeWidth={3} />}
+                  </span>
+                </div>
+                <span className="mt-4 font-semibold">{title}</span>
+                <span className="mt-1 text-sm text-muted-foreground">{summary}</span>
+                <ul className="mt-4 space-y-2 text-sm text-foreground/80">
+                  {points.map((p) => (
+                    <li key={p} className="flex gap-2">
+                      <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-300/80" aria-hidden="true" />
+                      {p}
+                    </li>
+                  ))}
+                </ul>
+              </label>
+            );
+          })}
+        </div>
+      </fieldset>
+
+      {error && (
+        <div className="mt-6">
+          <ErrorState message={error} />
+        </div>
+      )}
+
+      <div className="mt-6 flex flex-col-reverse gap-3 sm:flex-row sm:items-center sm:justify-end">
+        {!selectedRole && <p className="text-sm text-muted-foreground">Select a role to continue.</p>}
+        <Button size="lg" onClick={handleRoleSelection} disabled={!selectedRole || isSubmitting}>
+          {isSubmitting && <Loader2 className="animate-spin" />}
+          {isSubmitting ? "Setting up your account…" : "Continue"}
+        </Button>
+      </div>
     </div>
   );
 }
