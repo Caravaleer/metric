@@ -1,19 +1,18 @@
-// src/app/(app)/profile/page.tsx
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
-import { toast } from "sonner";
+import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { useSession } from "next-auth/react";
 import { BrowserProvider } from "ethers";
 import { SiweMessage } from "siwe";
+import { toast } from "sonner";
+import { CheckCircle2, ChevronRight, Circle, Loader2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import Link from "next/link";
-import { CheckCircle, ExternalLink } from "lucide-react";
-import Image from "next/image"; // Import the Image component
-import { readApiErrorMessage } from "@/lib/api-client";
-
+import { Skeleton } from "@/components/ui/skeleton";
+import { ErrorState, PageHeader, SectionCard, TierBadge, verificationTier } from "@/components/page-kit";
+import { fetchJson } from "@/lib/api-client";
+import { formatDollars } from "@/lib/format";
 
 interface LinkedAccount {
   provider: string;
@@ -23,36 +22,78 @@ interface LinkedAccount {
 interface UserProfile {
   name: string;
   email: string;
-  image: string;
+  image: string | null;
   role: string;
   balance: number;
+  walletLocked?: boolean;
   linkedAccounts: LinkedAccount[];
   anonAadhaarVerified: boolean;
   anonAadhaarSimulated?: boolean;
   socialProofVerified: boolean;
 }
 
+const ROLE_OPTIONS = [
+  { value: "borrower", label: "Borrower" },
+  { value: "lender", label: "Lender" },
+  { value: "both", label: "Borrower & lender" },
+];
+
+function Avatar({ name, image }: { name: string; image: string | null }) {
+  const initials = name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((p) => p[0]?.toUpperCase())
+    .join("");
+  if (image) {
+    // Plain <img>: Google avatar hosts are not configured for next/image.
+    // eslint-disable-next-line @next/next/no-img-element
+    return <img src={image} alt="" referrerPolicy="no-referrer" className="h-14 w-14 rounded-full object-cover" />;
+  }
+  return (
+    <span aria-hidden="true" className="grid h-14 w-14 place-items-center rounded-full bg-emerald-400/15 text-lg font-semibold text-emerald-200">
+      {initials || "?"}
+    </span>
+  );
+}
+
+function StatusRow({ done, label, detail }: { done: boolean; label: string; detail: string }) {
+  return (
+    <li className="flex items-start gap-3 py-3 first:pt-0 last:pb-0">
+      {done ? (
+        <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-300" aria-hidden="true" />
+      ) : (
+        <Circle className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+      )}
+      <div className="min-w-0">
+        <p className="text-sm font-medium">
+          {label} <span className="sr-only">{done ? "(done)" : "(not done)"}</span>
+        </p>
+        <p className="text-sm text-muted-foreground">{detail}</p>
+      </div>
+    </li>
+  );
+}
+
 export default function ProfilePage() {
   const { data: session, update } = useSession();
   const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [isLinking, setIsLinking] = useState(false);
+  const [linkError, setLinkError] = useState<string | null>(null);
   const [isUpdatingRole, setIsUpdatingRole] = useState(false);
+  const [roleError, setRoleError] = useState<string | null>(null);
   const [selectedRole, setSelectedRole] = useState<string>("");
 
   const fetchProfile = useCallback(async () => {
     if (!session) return;
-    setIsLoading(true);
+    setError(null);
     try {
-      const response = await fetch('/api/user/profile');
-      if (!response.ok) throw new Error("Failed to fetch profile.");
-      const data = await response.json();
+      const data = await fetchJson<UserProfile>("/api/user/profile", "Could not load your profile.");
       setProfile(data);
       setSelectedRole(data.role);
-    } catch (error: any) {
-      toast.error("Error", { description: error.message });
-    } finally {
-      setIsLoading(false);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not load your profile.");
     }
   }, [session]);
 
@@ -62,9 +103,10 @@ export default function ProfilePage() {
 
   const handleLinkWallet = async () => {
     setIsLinking(true);
+    setLinkError(null);
     try {
-      if (!window.ethereum) throw new Error("MetaMask or other wallet not found.");
-      
+      if (!window.ethereum) throw new Error("No browser wallet found. Install MetaMask or a similar wallet to link one.");
+
       const provider = new BrowserProvider(window.ethereum);
       await provider.send("eth_requestAccounts", []);
       const signer = await provider.getSigner();
@@ -83,24 +125,18 @@ export default function ProfilePage() {
 
       const signature = await signer.signMessage(message.prepareMessage());
 
-      const response = await fetch('/api/user/link-wallet', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+      await fetchJson("/api/user/link-wallet", "Could not link the wallet.", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ message: JSON.stringify(message), signature }),
       });
 
-      if (!response.ok) {
-        const data = await response.json();
-        throw new Error(readApiErrorMessage(data, "Failed to link wallet."));
-      }
-
-      toast.success("Wallet linked successfully!");
+      toast.success("Wallet linked");
       fetchProfile();
-
-    } catch (error: any) {
-       if (error.code !== 4001) {
-         toast.error("Linking Failed", { description: error.message });
-       }
+    } catch (e: any) {
+      if (e?.code !== 4001 && e?.code !== "ACTION_REJECTED") {
+        setLinkError(e?.message ?? "Could not link the wallet.");
+      }
     } finally {
       setIsLinking(false);
     }
@@ -109,107 +145,152 @@ export default function ProfilePage() {
   const handleUpdateRole = async () => {
     if (!selectedRole || selectedRole === profile?.role) return;
     setIsUpdatingRole(true);
+    setRoleError(null);
     try {
-      const response = await fetch('/api/user/update-role', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+      await fetchJson("/api/user/update-role", "Could not update your role.", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ newRole: selectedRole }),
       });
-      if (!response.ok) {
-        const data = await response.json();
-        throw new Error(readApiErrorMessage(data, "Failed to update role."));
-      }
       await update({ role: selectedRole });
       await fetchProfile();
-      toast.success("Your role has been updated successfully.");
-    } catch (error: any) {
-      toast.error("Update Failed", { description: error.message });
+      toast.success("Role updated", { description: "The navigation now shows the pages for your new role." });
+    } catch (e) {
+      setRoleError(e instanceof Error ? e.message : "Could not update your role.");
     } finally {
       setIsUpdatingRole(false);
     }
   };
 
-  const isWalletLinked = profile?.linkedAccounts?.some(acc => acc.provider === 'credentials');
+  const wallet = profile?.linkedAccounts?.find((acc) => acc.provider === "credentials");
 
   return (
-    <div className="flex justify-center p-4 sm:p-8">
-      <Card className="w-full max-w-2xl border-white/10 bg-white/[0.02]">
-        <CardHeader>
-          <CardTitle className="text-white/80">Your Profile</CardTitle>
-          <CardDescription className="text-white/60">View and manage your account details.</CardDescription>
-        </CardHeader>
-        <CardContent>
-          {isLoading ? <p>Loading profile...</p> : profile ? (
-            <div className="space-y-8">
-              <div className="flex items-center space-x-4">
-<Image src={profile.image || `https://avatar.vercel.sh/${profile.email}`} alt="Profile" width={64} height={64} className="w-16 h-16 rounded-full" />
-                <div>
-                  <h2 className="text-xl font-semibold text-white">{profile.name || "User"}</h2>
-                  <p className="text-sm text-white/60">{profile.email}</p>
-                </div>
-              </div>
+    <div className="mx-auto max-w-3xl space-y-6">
+      <PageHeader title="Profile" description="Your account, verification status and role." />
 
-              <div className="space-y-4">
-                  <h3 className="font-semibold text-lg text-white/80">Verification Status</h3>
-                  <div className="flex items-center justify-between p-4 border rounded-lg border-white/10 bg-white/[0.02]">
-                    <span className="text-white/80">Anon Aadhaar</span>
-                    {profile.anonAadhaarVerified ? (
-                      <span className="flex items-center text-green-400 font-medium"><CheckCircle className="mr-2 h-4 w-4" /> {profile.anonAadhaarSimulated ? "Verified (simulated)" : "Verified"}</span>
-                    ) : (
-                      <Link href="/profile/verify"><Button variant="link" className="text-blue-400">Verify Now <ExternalLink className="ml-2 h-4 w-4"/></Button></Link>
-                    )}
-                  </div>
-                   <div className="flex items-center justify-between p-4 border rounded-lg border-white/10 bg-white/[0.02]">
-                    <span className="text-white/80">Social Proof (2 Vouches)</span>
-                    {profile.socialProofVerified ? (
-                      <span className="flex items-center text-green-400 font-medium"><CheckCircle className="mr-2 h-4 w-4" /> Verified</span>
-                    ) : (
-                       <Link href="/profile/verify"><Button variant="link" className="text-blue-400">Get Vouched For <ExternalLink className="ml-2 h-4 w-4"/></Button></Link>
-                    )}
-                  </div>
-              </div>
+      {error && <ErrorState message={error} onRetry={fetchProfile} />}
 
-              <div className="space-y-4">
-                <h3 className="font-semibold text-lg text-white/80">Linked Accounts</h3>
-                <ul className="space-y-2">
-                  {Array.isArray(profile.linkedAccounts) && profile.linkedAccounts.map(acc => (
-                    <li key={acc.provider} className="text-sm p-3 border rounded-lg truncate border-white/10 bg-white/[0.02] text-white/80">
-                      {acc.provider === 'google' && `Google: ${profile.email}`}
-                      {acc.provider === 'credentials' && `Wallet: ${acc.address}`}
-                    </li>
-                  ))}
-                </ul>
-                {!isWalletLinked && (
-                  <Button onClick={handleLinkWallet} disabled={isLinking} className="bg-white text-black hover:bg-white/90">
-                    {isLinking ? "Check Wallet..." : "Link Web3 Wallet"}
-                  </Button>
-                )}
-              </div>
-              
-              <div className="space-y-4">
-                <h3 className="font-semibold text-lg text-white/80">Manage Role</h3>
-                <div className="flex items-center space-x-4">
-                   <Select value={selectedRole} onValueChange={setSelectedRole}>
-                      <SelectTrigger className="w-[180px] border-white/10 bg-white/[0.02] text-white">
-                        <SelectValue placeholder="Select a role" />
-                      </SelectTrigger>
-                      <SelectContent className="border-white/10 bg-black text-white">
-                        <SelectItem value="borrower">Borrower</SelectItem>
-                        <SelectItem value="lender">Lender</SelectItem>
-                        <SelectItem value="both">Both</SelectItem>
-                      </SelectContent>
-                    </Select>
-                    <Button onClick={handleUpdateRole} disabled={isUpdatingRole || selectedRole === profile.role} className="bg-white text-black hover:bg-white/90">
-                      {isUpdatingRole ? "Saving..." : "Save Role"}
-                    </Button>
-                </div>
+      <SectionCard title="Account">
+        {!profile ? (
+          <div className="flex items-center gap-4">
+            <Skeleton className="h-14 w-14 rounded-full" />
+            <div className="space-y-2">
+              <Skeleton className="h-4 w-40" />
+              <Skeleton className="h-3 w-56" />
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex min-w-0 items-center gap-4">
+              <Avatar name={profile.name || profile.email || "User"} image={profile.image} />
+              <div className="min-w-0">
+                <p className="truncate font-semibold">{profile.name || "Metric user"}</p>
+                <p className="truncate text-sm text-muted-foreground">{profile.email}</p>
               </div>
             </div>
-          ) : (
-            <p>Could not load profile information.</p>
-          )}
-        </CardContent>
-      </Card>
+            <div className="sm:text-right">
+              <p className="text-sm text-muted-foreground">Wallet balance</p>
+              <p className="text-xl font-semibold tabular-nums">{formatDollars(profile.balance)}</p>
+              {profile.walletLocked && <p className="text-xs text-amber-300">Locked after a default</p>}
+            </div>
+          </div>
+        )}
+      </SectionCard>
+
+      <SectionCard
+        title="Verification"
+        description="Higher tiers raise a borrower's limit and are shown to lenders."
+        actions={
+          profile ? (
+            <div className="flex items-center gap-3">
+              <TierBadge tier={verificationTier(profile)} />
+              <Link href="/profile/verify" className="inline-flex items-center text-sm text-sky-300 hover:underline">
+                Manage <ChevronRight className="h-4 w-4" aria-hidden="true" />
+              </Link>
+            </div>
+          ) : undefined
+        }
+      >
+        {!profile ? (
+          <Skeleton className="h-16 w-full" />
+        ) : (
+          <ul className="divide-y">
+            <StatusRow
+              done={profile.anonAadhaarVerified}
+              label="Aadhaar identity check (simulated)"
+              detail={profile.anonAadhaarVerified ? "Recorded. This demo does not perform real KYC." : "Not started."}
+            />
+            <StatusRow
+              done={profile.socialProofVerified}
+              label="Social proof"
+              detail={profile.socialProofVerified ? "Two members have vouched for you." : "Needs vouches from two members."}
+            />
+          </ul>
+        )}
+      </SectionCard>
+
+      <SectionCard title="Role" description="Controls which dashboards you can use. Your balance and loans stay the same.">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+          <Select value={selectedRole} onValueChange={setSelectedRole} disabled={!profile}>
+            <SelectTrigger className="sm:w-56" aria-label="Role">
+              <SelectValue placeholder="Select a role" />
+            </SelectTrigger>
+            <SelectContent>
+              {ROLE_OPTIONS.map((r) => (
+                <SelectItem key={r.value} value={r.value}>
+                  {r.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Button onClick={handleUpdateRole} disabled={!profile || isUpdatingRole || selectedRole === profile?.role}>
+            {isUpdatingRole && <Loader2 className="animate-spin" />}
+            {isUpdatingRole ? "Saving…" : "Save role"}
+          </Button>
+        </div>
+        {roleError && (
+          <p role="alert" className="mt-3 text-sm text-red-300">
+            {roleError}
+          </p>
+        )}
+      </SectionCard>
+
+      <SectionCard title="Sign-in methods">
+        {!profile ? (
+          <Skeleton className="h-10 w-full" />
+        ) : (
+          <div className="space-y-4">
+            <ul className="space-y-2 text-sm">
+              {(profile.linkedAccounts ?? []).map((acc) => (
+                <li key={`${acc.provider}-${acc.address}`} className="flex items-center justify-between gap-3 rounded-lg border bg-white/[0.02] px-3 py-2.5">
+                  <span className="font-medium">{acc.provider === "google" ? "Google" : "Ethereum wallet"}</span>
+                  <span className="truncate font-mono text-xs text-muted-foreground">
+                    {acc.provider === "google" ? profile.email : acc.address}
+                  </span>
+                </li>
+              ))}
+            </ul>
+            {!wallet && (
+              <div className="rounded-lg border border-dashed p-4">
+                <p className="text-sm font-medium">Optional: link an Ethereum wallet</p>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  Proves you control an address by signing a message (Sign-In with Ethereum). Nothing in the demo
+                  requires it, and no on-chain transaction is made.
+                </p>
+                <Button variant="outline" size="sm" className="mt-3" onClick={handleLinkWallet} disabled={isLinking}>
+                  {isLinking && <Loader2 className="animate-spin" />}
+                  {isLinking ? "Waiting for your wallet…" : "Link a wallet"}
+                </Button>
+                {linkError && (
+                  <p role="alert" className="mt-2 text-sm text-red-300">
+                    {linkError}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </SectionCard>
     </div>
   );
 }
